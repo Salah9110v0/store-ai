@@ -246,6 +246,10 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
             None,
         ) or next((t for t in tables if not any(b in t["name"].lower() for b in sales_keywords)), tables[0])
 
+        # ملف مستورد: نوع كل جدول معروف، فلا حاجة للتخمين من الاسم
+        of_kind = lambda kind: next((t for t in tables if self.db._import_kind(t["name"]) == kind), None)  # noqa: E731
+        sales_tbl_info = of_kind("sales") or of_kind("daily") or sales_tbl_info
+        items_tbl_info = of_kind("stock") or items_tbl_info
         s_tbl, s_cols = sales_tbl_info["name"], sales_tbl_info["columns"]
         i_tbl, i_cols = items_tbl_info["name"], items_tbl_info["columns"]
 
@@ -262,7 +266,7 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
         i_cost = next((c for c in i_cols if any(k in c.lower() for k in ["cost_price", "cost", "سعر_التكلفة", "تكلفة", "شراء"])), None)
         i_branch = next((c for c in i_cols if any(k in c.lower() for k in ["branch", "city", "store", "فرع", "الفرع", "موقع"])), None)
 
-        s_name = next((c for c in s_cols if any(k in c.lower() for k in ["name", "title", "اسم", "وصف", "موديل"]) and not any(b in c.lower() for b in ["id", "code", "sku", "كود", "رمز"])), s_cols[0])
+        s_name = self.db._pick_item_name_col(s_cols) or next((c for c in s_cols if any(k in c.lower() for k in ["name", "title", "اسم", "وصف", "موديل"]) and not any(b in c.lower() for b in ["id", "code", "sku", "كود", "رمز"])), s_cols[0])
         s_dept = next((c for c in s_cols if any(k in c.lower() for k in ["dept", "department", "قسم", "القسم"])), None)
         s_cat = next((c for c in s_cols if any(k in c.lower() for k in ["category", "تصنيف", "التصنيف", "فئة", "فئه"])), None)
         s_branch = next((c for c in s_cols if any(k in c.lower() for k in ["branch", "city", "store", "فرع", "الفرع", "موقع"])), None)

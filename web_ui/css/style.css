@@ -2793,3 +2793,105 @@ dialog.audit-dialog {
   background: rgba(10, 132, 255, 0.34);
   color: #fff;
 }
+
+.hidden {
+  display: none !important;
+}
+
+/* Dialog and paging buttons */
+.btn-secondary-glass,
+.btn-primary-glass {
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 16px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background 0.2s var(--ease-apple);
+}
+
+.btn-secondary-glass:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.btn-primary-glass {
+  background: var(--apple-blue);
+  border-color: rgba(255, 255, 255, 0.15);
+  color: #fff;
+}
+
+.btn-primary-glass:hover:not(:disabled) {
+  background: var(--apple-blue-hover);
+}
+
+.btn-secondary-glass:disabled,
+.btn-primary-glass:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* How the app understood the user's file */
+.import-report {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.import-report summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.import-table {
+  margin: 10px 0 14px;
+}
+
+.import-table-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.import-table-title span {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.import-note {
+  font-size: 11.5px;
+  color: #ffd60a;
+  margin-top: 4px;
+}
+
+.import-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+  margin-top: 8px;
+}
+
+.import-columns label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.import-columns label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-columns select {
+  width: 150px;
+  flex: none;
+}

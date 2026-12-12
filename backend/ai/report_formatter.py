@@ -114,7 +114,8 @@ def translate_column_label(col: str, header_map: Dict[str, str]) -> str:
 class ReportFormatter:
     """Formats query rows into metrics, bilingual tables, a factual summary, and UI display modes."""
 
-    def __init__(self, currency_fn: Optional[Callable[[], str]] = None):
+    def __init__(self, currency_fn: Optional[Callable[[], str]] = None, examples_fn: Optional[Callable[[], List[str]]] = None):
+        self._examples_fn = examples_fn or (lambda: [])
         self._currency_fn = currency_fn or (lambda: "")
 
     @staticmethod
@@ -575,8 +576,9 @@ class ReportFormatter:
             "بحثت في البيانات وما لقيت سجلات تطابق سؤالك. تأكد من اسم الفرع أو الصنف أو التاريخ."
             if searched else "ما قدرت أفهم السؤال بشكل كافٍ لأعطيك رقماً موثوقاً، فما رح أخمّن."
         )
+        examples = self._examples_fn()[:4]
         return self._payload(
             title="ما قدرت أجاوب على هذا السؤال", prompt=user_prompt, scenario="no_answer", answered_by="none",
-            sql_query=sql, deep_analysis=f"{reason}\n\nجرّب صيغة مثل: كم مبيعات فرع العقبة آخر 7 أيام؟ أو: شو أكثر صنف مبيعاً شهر 5؟",
-            suggested_questions=["كم مبيعات آخر 7 أيام؟", "مبيعات كل فرع", "شو أكثر صنف مبيعاً؟", "كشف النواقص"],
+            sql_query=sql, deep_analysis=reason + (f"\n\nجرّب صيغة مثل: {examples[0]} أو: {examples[-1]}" if len(examples) > 1 else ""),
+            suggested_questions=examples,
         )

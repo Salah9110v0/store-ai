@@ -7,8 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.app_paths import get_default_profile_path
 
-PROFILE_VERSION = 2  # يتغير عند تغيير طريقة حساب المؤشرات حتى لا تُقرأ نسخة محفوظة قديمة
-STORE_QUESTIONS = ["كم مبيعات آخر 7 أيام؟", "مبيعات كل فرع", "شو أكثر صنف مبيعاً؟", "كشف النواقص", "شو بتنصحني؟", "تقرير جرد شامل"]
+PROFILE_VERSION = 3  # يتغير عند تغيير طريقة حساب المؤشرات حتى لا تُقرأ نسخة محفوظة قديمة
 
 
 def get_sql_dialect(db: Any) -> str:
@@ -106,15 +105,20 @@ class SchemaProfiler:
         chat_fn: Optional[Callable[..., Any]] = None,
         sanitize_fn: Optional[Callable[[str, Optional[str]], str]] = None,
         overview_fn: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
+        examples_fn: Optional[Callable[[], List[str]]] = None,
     ):
         self.db = db
         self._overview_fn = overview_fn or (lambda currency: [])
+        self._examples_fn = examples_fn or (lambda: [])
         self._get_llama_fn = get_llama_fn or (lambda: None)
         self._chat_fn = chat_fn or (lambda llama, **kw: llama.create_chat_completion(**kw))
         self._sanitize_fn = sanitize_fn
 
     def detect_currency_symbol(self, tables: Optional[List[Dict[str, Any]]] = None) -> str:
         """Detect currency unit from source filename, columns, and samples without false JOD bias."""
+        written = next((t["currency"] for t in getattr(self.db, "imported_tables", []) if t.get("currency")), "")
+        if written:
+            return written
         cfg = getattr(self.db, "config", {}) or {}
         active_source = str(cfg.get("file_path", "") or "").lower()
         sample_chunks = [active_source]
@@ -241,7 +245,7 @@ class SchemaProfiler:
         # بيانات محل معروفة: أرقام محسوبة بتعريف ثابت بدل مؤشرات يقترحها النموذج
         store_kpis = self._overview_fn(detected_currency)
         candidate_kpis = store_kpis or (ai_profile and ai_profile.get("kpis")) or heuristic_kpis
-        final_questions = (store_kpis and STORE_QUESTIONS) or (ai_profile and ai_profile.get("suggested_questions")[:6]) or heuristic_questions
+        final_questions = (store_kpis and self._examples_fn()) or (ai_profile and ai_profile.get("suggested_questions")[:6]) or heuristic_questions
 
         final_kpi_cards = self._validate_and_execute_kpis(candidate_kpis, heuristic_kpis, p_name, detected_currency)
 

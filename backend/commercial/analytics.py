@@ -1,4 +1,5 @@
 import math
+import re
 from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 from sqlalchemy import inspect
@@ -47,7 +48,7 @@ class CommercialAnalytics:
             date_col = cls._pick_col(cols, ("sale_date", "تاريخ_البيع", "order_date", "date", "created_at", "تاريخ", "وقت"))
             amt_col = cls._pick_col(
                 cols,
-                ("net_amount", "إجمالي_المبلغ", "total_amount", "subtotal", "amount", "total", "صافي", "مبلغ", "إجمالي", "price", "سعر"),
+                ("net_amount", "صافي_المبلغ", "إجمالي_المبلغ", "total_amount", "subtotal", "amount", "total", "صافي", "مبلغ", "إجمالي", "price", "سعر"),
             )
             branch_col = cls._pick_col(cols, ("branch_name", "الفرع", "branch", "store", "city", "فرع", "مدينة"))
             branch_id_col = cls._pick_col(cols, ("branch_id",))
@@ -84,6 +85,9 @@ class CommercialAnalytics:
         if src["branch_col"]:
             extra_branch = f", {dc._quote_identifier(src['branch_col'])} AS branch_val"
 
+        inv_col = self._pick_col(src["cols"], ("invoice_number", "رقم_الفاتورة", "invoice_id", "order_id", "sale_id", "فاتورة"))
+        if inv_col:
+            extra_branch += f", {dc._quote_identifier(inv_col)} AS invoice_no"
         sql = f"SELECT {q_date} AS dt, {q_amt} AS amt{extra_branch} FROM {q_tbl} WHERE {q_date} IS NOT NULL"
         _, rows, err = dc.execute_query(sql)
         if err or not rows:
@@ -109,8 +113,8 @@ class CommercialAnalytics:
             prev_df = df[(df["day"] >= prev_start) & (df["day"] <= prev_end)]
             cur_rev = round(float(cur_df["amt"].sum()), 2)
             prev_rev = round(float(prev_df["amt"].sum()), 2)
-            cur_tx = int(len(cur_df))
-            prev_tx = int(len(prev_df))
+            # فاتورة بعدة سطور هي حركة بيع واحدة
+            cur_tx, prev_tx = (int(d["invoice_no"].nunique() if inv_col else len(d)) for d in (cur_df, prev_df))
             delta_pct = round(((cur_rev - prev_rev) / prev_rev) * 100.0, 1) if prev_rev > 0 else None
             tx_delta_pct = round(((cur_tx - prev_tx) / prev_tx) * 100.0, 1) if prev_tx > 0 else None
             return {
@@ -160,7 +164,7 @@ class CommercialAnalytics:
             cols = [c["name"] for c in inspector.get_columns(tbl)]
             cost_col = self._pick_col(cols, ("cost_price", "سعر_التكلفة", "unit_cost", "cost", "تكلفة"))
             price_col = self._pick_col(cols, ("selling_price", "سعر_البيع", "unit_price", "price", "سعر"), exclude=cost_col)
-            name_col = self._pick_col(cols, ("product_name", "اسم_الموديل", "item_name", "name", "اسم_الصنف", "title"))
+            name_col = self._pick_col(cols, ("product_name", "اسم_الموديل", "item_name", "اسم_الصنف", "name", "title"))
             qty_col = self._pick_col(cols, ("quantity", "الكمية_المتوفرة", "stock", "qty", "كمية", "رصيد"))
             if not (cost_col and price_col and name_col):
                 continue
@@ -258,14 +262,14 @@ class CommercialAnalytics:
                 inv_tbl = next(
                     (
                         t for t in table_names
-                        if not any(b in t.lower() for b in ("sale", "order", "invoice", "مبيعات", "فواتير"))
+                        if not any(b in t.lower() for b in ("sale", "order", "invoice", "مبيعات", "فواتير")) and not dc.is_movement_table(t)
                         and self._pick_col([c["name"] for c in inspector.get_columns(t)], ("quantity", "الكمية_المتوفرة", "stock", "qty", "كمية"))
                     ),
                     None,
                 )
                 if src and inv_tbl:
                     s_cols = src["cols"]
-                    s_name = self._pick_col(s_cols, ("اسم_الموديل", "product_name", "item_name", "name"))
+                    s_name = self._pick_col(s_cols, ("اسم_الموديل", "اسم_الصنف", "product_name", "item_name", "name"))
                     if s_name:
                         q_st = dc._quote_identifier(src["table"])
                         q_sn = dc._quote_identifier(s_name)
@@ -291,7 +295,7 @@ class CommercialAnalytics:
                                     all_sold_names.add(nm)
 
                         i_cols = [c["name"] for c in inspector.get_columns(inv_tbl)]
-                        in_col = self._pick_col(i_cols, ("اسم_الموديل", "product_name", "item_name", "name"))
+                        in_col = self._pick_col(i_cols, ("اسم_الموديل", "اسم_الصنف", "product_name", "item_name", "name"))
                         iq_col = self._pick_col(i_cols, ("الكمية_المتوفرة", "quantity", "stock", "qty", "كمية"))
                         ic_col = self._pick_col(i_cols, ("سعر_التكلفة", "cost_price", "cost", "تكلفة"))
                         ip_col = self._pick_col(i_cols, ("سعر_البيع", "selling_price", "price", "سعر"), exclude=ic_col)
@@ -336,7 +340,7 @@ class CommercialAnalytics:
                 alerts.append({
                     "type": "sales_drop",
                     "severity": "critical" if wk["delta_pct"] <= -35.0 else "warning",
-                    "badge": f"تراجع مبيعات ({wk['delta_pct']}%) 📉",
+                    "badge": f"تراجع مبيعات {abs(wk['delta_pct'])}% 📉",
                     "title": "انخفاض المبيعات الأسبوعية عن الأسبوع السابق",
                     "detail": f"الأسبوع الأخير {wk['current']:,.2f} مقابل {wk['previous']:,.2f} {curr}".strip(),
                     "impact_value": round(abs(wk["previous"] - wk["current"]), 2),
@@ -476,6 +480,7 @@ class CommercialAnalytics:
                 f"خطة التوريد العاجلة (تغطية 14 يوم): {po['total_items']} صنف تحتاج طلب إجمالي {po['total_units_to_order']} وحدة{cost_note}."
             )
 
+        highlights = [re.sub(r"\s+([.،)])", r"\1", re.sub(r" {2,}", " ", h)) for h in highlights]  # no currency leaves a gap
         return {
             "system_title": profile.get("system_title", "مساعد المدير الذكي"),
             "currency_symbol": curr,

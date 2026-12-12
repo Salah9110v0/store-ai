@@ -28,7 +28,7 @@
   };
   let currentLowStockData = [];
   let currentPoQtyMap = {};
-  let currentCurrencySymbol = 'د.أ';
+  let currentCurrencySymbol = '';
   let currentBranding = {
     watermark_text: 'AI Store Manager | مساعد المدير الذكي',
     is_customized: false,
@@ -169,6 +169,9 @@
     wizardSrcBtns: document.querySelectorAll('.wizard-src-btn'),
     wizardFilePath: document.getElementById('wizard-file-path'),
     btnWizardBrowse: document.getElementById('btn-wizard-browse'),
+    importReport: document.getElementById('import-report'),
+    importReportBody: document.getElementById('import-report-body'),
+    btnSaveColumns: document.getElementById('btn-save-columns'),
 
     // Charts & AI Chart Studio
     btnRefreshCharts: document.getElementById('btn-refresh-charts'),
@@ -481,6 +484,7 @@
     if (elements.btnCloseWizard) elements.btnCloseWizard.addEventListener('click', closeSetupWizard);
     if (elements.btnCancelWizard) elements.btnCancelWizard.addEventListener('click', closeSetupWizard);
     if (elements.btnSaveWizard) elements.btnSaveWizard.addEventListener('click', saveSetupWizard);
+    if (elements.btnSaveColumns) elements.btnSaveColumns.addEventListener('click', saveColumnRoles);
     if (elements.btnLoadDemo) elements.btnLoadDemo.addEventListener('click', handleLoadDemoData);
 
     if (elements.wizardModal) {
@@ -714,7 +718,7 @@
     if (!pyApi) return;
     try {
       const kpis = await pyApi.get_kpis();
-      if (kpis.currency_symbol) currentCurrencySymbol = kpis.currency_symbol;
+      if (typeof kpis.currency_symbol === 'string') currentCurrencySymbol = kpis.currency_symbol;
       if (kpis.branding) applyBrandingState(kpis.branding);
       if (kpis.period_comparison) renderPeriodComparison(kpis.period_comparison, kpis.currency_symbol || '');
       if (kpis.privacy) applyPrivacyHeaderBadge(kpis.privacy);
@@ -761,7 +765,7 @@
           elements.kpiHeaderBar.appendChild(cardDiv);
         });
       } else {
-        if (elements.kpiRevenue) elements.kpiRevenue.textContent = kpis.total_revenue || '0.00 د.أ';
+        if (elements.kpiRevenue) elements.kpiRevenue.textContent = kpis.total_revenue || '0.00';
         if (elements.kpiInvoices) elements.kpiInvoices.textContent = kpis.total_invoices || '0 حركة';
         if (elements.kpiStock) elements.kpiStock.textContent = kpis.total_stock || '0 قطعة';
         if (elements.kpiLowStock) elements.kpiLowStock.textContent = kpis.low_stock_count || '0 صنف';
@@ -2219,6 +2223,7 @@
     isWizardFirstRun = (isFirstRun === true);
     loadAiStatus();
     loadSourceInfo();
+    loadImportReport().catch(e => console.warn('Import report failed:', e));
     loadCommercialState();
     updateShortcutsUI();
 
@@ -2370,6 +2375,47 @@
     }
   }
 
+  async function loadImportReport() {
+    if (!pyApi || typeof pyApi.get_import_report !== 'function' || !elements.importReport) return;
+    const report = await pyApi.get_import_report();
+    const tables = (report && report.tables) || [];
+    elements.importReport.classList.toggle('hidden', tables.length === 0);
+    const options = (selected) => report.roles
+      .map(r => `<option value="${escapeHtml(r.id)}" ${r.id === selected ? 'selected' : ''}>${escapeHtml(r.label)}</option>`).join('');
+    elements.importReportBody.innerHTML = tables.map(t => `
+      <div class="import-table">
+        <div class="import-table-title">${escapeHtml(t.name.replace(/_/g, ' '))} <span>${escapeHtml(t.kind_label)} · ${Number(t.rows).toLocaleString()} سطر</span></div>
+        ${(t.notes || []).map(n => `<div class="import-note">${escapeHtml(n)}</div>`).join('')}
+        <div class="import-columns">
+          ${t.columns.map(c => `<label><span>${escapeHtml(c.original)}</span>
+            <select class="wizard-file-input select-compact" data-column="${escapeHtml(c.original)}" data-role="${escapeHtml(c.role)}">${options(c.role)}</select></label>`).join('')}
+        </div>
+      </div>`).join('');
+  }
+
+  async function saveColumnRoles() {
+    if (!pyApi) return;
+    const roles = {};
+    elements.importReportBody.querySelectorAll('select').forEach(s => {
+      if (s.value !== s.dataset.role || !(s.dataset.column in roles)) roles[s.dataset.column] = s.value;
+    });
+    elements.btnSaveColumns.disabled = true;
+    try {
+      const res = await pyApi.save_column_roles(roles);
+      if (res && res.success) {
+        await refreshAllData();
+        await loadImportReport();
+        showToast('✅ انحفظت معاني الأعمدة وانقرأ الملف من جديد.', 'success');
+      } else {
+        showToast(`❌ ${(res && res.error) || 'ما قدرت أحفظ معاني الأعمدة'}`, 'error');
+      }
+    } catch (e) {
+      showToast(`❌ خطأ: ${e}`, 'error');
+    } finally {
+      elements.btnSaveColumns.disabled = false;
+    }
+  }
+
   async function saveSetupWizard() {
     if (!pyApi) return;
     const { srcType, filePath, cloudConfig } = collectWizardConnectionParams();
@@ -2505,7 +2551,7 @@
           deltaEl.className = 'period-delta-badge';
         } else {
           const sign = data.delta_pct >= 0 ? '+' : '';
-          deltaEl.textContent = `${sign}${data.delta_pct}%`;
+          deltaEl.textContent = `\u200e${sign}${data.delta_pct}%`;
           deltaEl.className = `period-delta-badge ${data.delta_pct >= 0 ? 'up' : 'down'}`;
         }
       }

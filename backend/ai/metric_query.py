@@ -42,6 +42,7 @@ for _dim, _single, _plural in [
     ("hour", "ساعه", "ساعات"),
     ("size", "مقاس", "مقاسات"),
     ("color", "لون", "الوان"),
+    ("employee", "موظف بائع بياع كاشير مندوب", "موظفين بائعين بياعين كاشيريه مندوبين موظفينا"),
 ]:
     DIM_NOUNS.update({w: (_dim, False) for w in _single.split()})
     DIM_NOUNS.update({w: (_dim, True) for w in _plural.split()})
@@ -114,14 +115,14 @@ ROUND_NUMBERS = {
 ORDINALS = {"ثاني": 2, "ثالث": 3, "رابع": 4, "خامس": 5}
 PARTS = {"اول": 1, **ORDINALS}
 # fields a manager can leave out: "ما عدا إربد"، "مش كاش"
-EXCLUDABLE = {"branch", "payment", "weekday", "dept", "category", "brand", "city", "customer_city", "customer_type"}
+EXCLUDABLE = {"branch", "employee", "payment", "weekday", "dept", "category", "brand", "city", "customer_city", "customer_type"}
 EXCLUDE_METRICS = {"revenue", "invoices", "units", "profit", "discount", "customers", "avg_invoice", "avg_units", "avg_day", "avg_month", "stock"}
 SEASONS = {"شتا": (12, "الشتاء"), "ربيع": (3, "الربيع"), "صيف": (6, "الصيف"), "خريف": (9, "الخريف")}
 # part of the day -> first hour, hour after the last one
 MORNING, AFTERNOON, EVENING = (0, 12), (12, 18), (18, 24)
 DAY_PARTS = {"صبح": MORNING, "صباح": MORNING, "صباحا": MORNING, "ظهر": AFTERNOON, "عصر": AFTERNOON, "مسا": EVENING, "مساء": EVENING, "ليل": EVENING, "ليلا": EVENING}
 WEEKDAYS = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"]
-ENTITY_FIELDS = ["branch", "payment", "weekday", "dept", "category", "brand", "city", "customer_city", "customer_type", "customer", "product"]
+ENTITY_FIELDS = ["branch", "employee", "payment", "weekday", "dept", "category", "brand", "city", "customer_city", "customer_type", "customer", "product"]
 PREFIXES = ("وال", "بال", "فال", "كال", "هال", "عال", "ولل", "لل", "ال", "وب", "ول", "و", "ف", "ب", "ل")
 SUFFIXES = ("يات", "ات", "يه", "ين", "ون", "ه", "ي")
 
@@ -130,6 +131,7 @@ DIM_LABELS = {
     "brand": "الماركة", "city": "المدينة", "customer_city": "مدينة الزبون", "month": "الشهر", "day": "اليوم",
     "weekday": "يوم الأسبوع", "hour": "الساعة", "size": "المقاس", "color": "اللون", "customer_type": "نوع الزبون",
     "payment": "طريقة الدفع", "invoice": "رقم الفاتورة", "period": "الفترة",
+    "employee": "الموظف",
 }
 DIM_ALIASES = {"branch": "branch_name", "product": "product_name", "customer": "customer_name"}
 SCENARIOS = {
@@ -165,12 +167,12 @@ MEASURES = {
     "stock_value_sale": ("قيمة المخزون بسعر البيع", "money"),
 }
 COUNT_LABELS = {
-    "branch": "عدد الفروع", "dept": "عدد الأقسام", "category": "عدد التصنيفات", "brand": "عدد الماركات",
+    "employee": "عدد الموظفين", "branch": "عدد الفروع", "dept": "عدد الأقسام", "category": "عدد التصنيفات", "brand": "عدد الماركات",
     "size": "عدد المقاسات", "color": "عدد الألوان",
 }
 MEASURE_ALIASES = {"units": "total_units_sold", "revenue": "total_sales_jod", "invoices": "total_invoices"}
 COMPANIONS = {
-    "branch": ["revenue", "invoices", "avg_invoice"], "dept": ["revenue", "units", "invoices"],
+    "branch": ["revenue", "invoices", "avg_invoice"], "employee": ["revenue", "invoices", "avg_invoice"], "dept": ["revenue", "units", "invoices"],
     "category": ["revenue", "units", "invoices"], "product": ["units", "revenue", "invoices"],
     "brand": ["revenue", "units", "invoices"], "size": ["units", "revenue", "invoices"], "color": ["units", "revenue", "invoices"],
 }
@@ -246,6 +248,12 @@ MISSING_CONCEPTS = [
     ("الزبائن", "زبون زبائن زباين عميل عملاء", "customer client عميل زبون زبائن عملاء"),
     ("الألوان", "لون الوان", "color colour لون"),
     ("المقاسات", "مقاس مقاسات", "size مقاس"),
+]
+MISSING_IN_SALES = [  # only for shop data
+    ("الفروع", "فرع فروع فروعنا افرع", "branch store city فرع مدينة"),
+    ("الأقسام والتصنيفات", "قسم اقسام تصنيف تصنيفات فئه فئات", "category dept department قسم تصنيف فئة"),
+    ("طرق الدفع", "كاش فيزا طريقه_دفع طرق_دفع", "payment دفع"),
+    ("الماركات", "ماركه ماركات براند", "brand ماركة"),
 ]
 # same shape, but a stored name with the same word wins ("قسم التوصيل")
 MISSING_DETAILS = [
@@ -422,6 +430,7 @@ class _Source:
                 "payment": pick(cols, ("payment_method", "طريقة_الدفع", "payment", "دفع")),
                 "customer": pick(cols, ("customer_name", "اسم_العميل", "اسم_الزبون", "العميل", "الزبون", "زبون", "عميل")),
                 "city": pick(cols, ("city", "المدينة", "مدينة")),
+                "employee": pick(cols, ("employee_name", "الموظف", "cashier", "البائع", "الكاشير")),
                 "size": pick(cols, ("size", "المقاس", "مقاس")),
                 "color": pick(cols, ("color", "colour", "اللون", "لون")),
             }
@@ -438,13 +447,23 @@ class _Source:
             if amt:
                 fields = role_fields(cols, "s")
                 invoices = f"COUNT(DISTINCT {col('s', inv)})" if inv else "COUNT(*)"
+                daily = self.db.is_daily_summary(src["table"])  # one row per day, not per invoice
+                if daily:
+                    invoices = f"SUM({col('s', 'عدد_الفواتير')})" if "عدد_الفواتير" in cols else ""
                 measures = {
                     "revenue": (f"SUM({amt})", ""), "invoices": (invoices, ""),
                     "avg_invoice": (f"SUM({amt}) / NULLIF({invoices}, 0)", ""),
                 }
-                if qty:
+                if not invoices:
+                    measures = {"revenue": measures["revenue"]}
+                if qty and invoices:
                     measures["units"] = (f"SUM({col('s', qty)})", "")
                     measures["avg_units"] = (f"SUM({col('s', qty)}) * 1.0 / NULLIF({invoices}, 0)", "")
+                unit_cost = pick(cols, ("cost_price", "سعر_التكلفة"))
+                if "الربح" in cols:
+                    measures["profit"] = (f"SUM({col('s', 'الربح')})", "")
+                elif unit_cost and qty:
+                    measures["profit"] = (f"SUM({amt} - COALESCE({col('s', unit_cost)}, 0) * {col('s', qty)})", "")
                 if disc:
                     measures["discount"] = (f"SUM({col('s', disc)})", "")
                 if "customer" in fields:
@@ -455,12 +474,12 @@ class _Source:
                     "base": f"{self.q(src['table'])} s", "joins": {}, "fields": fields,
                     "date": col("s", src["date_col"]) if src.get("date_col") else "",
                     "sale_measures": measures, "item_measures": measures, "item_aliases": set(),
-                    "invoice": col("s", inv) if inv else "", "net": amt, "gross_note": False,
+                    "invoice": col("s", inv) if inv else "", "net": amt, "daily": daily, "gross_note": False,
                     "discount": "", "customer_key": fields.get("customer", ("",))[0],
                 }
 
         for table, cols in self._cols.items():
-            if src and table == src["table"]:
+            if (src and table == src["table"]) or self.db.is_movement_table(table):
                 continue
             qty = pick(cols, ("stock", "الكمية_المتوفرة", "quantity", "الرصيد", "مخزون", "qty", "كمية"))
             fields = role_fields(cols, "i")
@@ -487,6 +506,9 @@ class _Source:
                     self.sales["sold_key"] = (self.sales["fields"]["product"][0], name)
                 s_code = pick(src["cols"], ("product_code", "كود_القطعة", "item_code", "sku", "كود"))
                 i_code = pick(cols, ("product_code", "كود_القطعة", "item_code", "sku", "كود"))
+                if not (s_code and i_code) and "product" in self.sales["fields"]:
+                    # no shared code: the item name links the sale to its cost
+                    s_code, i_code = (f[2:].strip('[]`"') for f in (self.sales["fields"]["product"][0], name))
                 units = self.sales["sale_measures"].get("units")
                 # size and colour are often kept only in the item list: bring them to the sales by item code
                 extra = [f for f in ("size", "color") if f in fields and f not in self.sales["fields"]]
@@ -496,7 +518,7 @@ class _Source:
                         f"LEFT JOIN (SELECT {col('i', i_code)} AS code, {picked} FROM {self.q(table)} i "
                         f"GROUP BY {col('i', i_code)}) a ON a.code = {col('s', s_code)}", [])
                     self.sales["fields"].update({f: (f"a.item_{f}", "a") for f in extra})
-                if cost and s_code and i_code and units:
+                if cost and s_code and i_code and units and "profit" not in self.sales["sale_measures"]:
                     s_qty = units[0][4:-1]
                     self.sales["joins"]["k"] = (
                         f"LEFT JOIN (SELECT {self.q(i_code)} AS code, AVG({self.q(cost)}) AS cost_price FROM {self.q(table)} "
@@ -525,7 +547,7 @@ class _Source:
         _, rows, err = self.db.execute_query(f"SELECT COUNT(*) AS n, COUNT(DISTINCT {sales['invoice']}) AS d FROM {sales['base']} WHERE {sales['invoice']} IS NOT NULL")
         if err or not rows or rows[0]["n"] == rows[0]["d"]:
             return
-        kept = {f: v for f, v in sales["fields"].items() if f in ("branch", "customer", "payment", "city") and not v[1]}
+        kept = {f: v for f, v in sales["fields"].items() if f in ("branch", "customer", "payment", "city", "employee") and not v[1]}
         cols = {sales["date"], *(v[0] for v in kept.values())} - {sales["invoice"]}
         picked = ", ".join(f"MAX({c}) AS {c[2:]}" for c in sorted(cols))
         total = self.q("invoice_total")
@@ -664,7 +686,7 @@ class MetricQueryEngine:
         except Exception:
             return ""
         asked = {f for w in text.split() for f in _lex(w)}
-        for label, words, evidence in MISSING_CONCEPTS:
+        for label, words, evidence in MISSING_CONCEPTS + (MISSING_IN_SALES if src.sales else []):
             if asked & set(words.split()) and not any(normalize_arabic(e) in names for e in evidence.split()):
                 return f"بياناتك المتصلة ما فيها معلومات عن {label}، فما بقدر أجاوب على هذا السؤال منها."
         for label, words, evidence in MISSING_DETAILS:
@@ -679,6 +701,20 @@ class MetricQueryEngine:
         if src.sales.get("date") and "hour" not in src.sales["fields"] and re.search(
                 r"\bساعه\b|\b(?:ال|ب|بال|عال)(?:صبح|مسا|مساء|ليل|ظهر|عصر)(?!\w)", text):
             return "بياناتك فيها تاريخ البيع بدون الساعة، فما بقدر أفصل الصبح عن المسا."
+        about_sales = {METRIC_WORDS.get(f) for f in asked} & {"revenue", "sold", "bought", "invoice", "profit", "discount"}
+        if self.db.is_sales_only() and ({METRIC_WORDS.get(f) for f in asked} & {"stock"} or asked & {"نواقص", "ناقص", "جرد"}):
+            return "الملف اللي ربطته فيه مبيعات بس، وما فيه كميات المخزون. ضيف صفحة للأصناف وكمياتها بنفس الملف حتى أقدر أجاوب."
+        if {METRIC_WORDS.get(f) for f in asked} & {"profit"} and src.sales and "profit" not in src.sales["sale_measures"]:
+            return "بياناتك ما فيها سعر التكلفة لكل صنف، فما بقدر أحسب الربح. ضيف عمود سعر التكلفة (بصفحة الأصناف أو المبيعات)."
+        if about_sales and not src.sales:
+            if self.db.is_shop_stock():
+                return "الملف اللي ربطته فيه مخزون بس، وما فيه حركة مبيعات. اربط ملف المبيعات (تاريخ وكمية أو مبلغ) حتى أقدر أجاوب."
+        elif about_sales and src.sales.get("daily"):
+            return "الملف اللي ربطته ملخص يومي: فيه مجموع كل يوم، وما فيه تفاصيل الأصناف أو الزبائن."
+        elif about_sales and "product" not in src.sales["fields"] and any(DIM_NOUNS.get(f, ("",))[0] == "product" for f in asked):
+            return "جدول المبيعات اللي ربطته ما فيه أسماء الأصناف، فما بقدر أعرف شو انباع."
+        elif about_sales and "units" not in src.sales["sale_measures"] and any(METRIC_WORDS.get(f) == "unit" for f in asked):
+            return "جدول المبيعات اللي ربطته ما فيه عمود كمية، فما بقدر أعد القطع."
         return self._unknown_name_note(text)
 
     def unknown_words(self, prompt: str) -> List[str]:
@@ -782,20 +818,54 @@ class MetricQueryEngine:
     def overview(self, currency: str = "") -> List[Dict[str, Any]]:
         """Four headline figures for the home page, or an empty list when the data is not a store's."""
         try:
-            if not self._load().sales.get("date") or not self._source.stock:
-                return []
+            has_sales, stock = bool(self._load().sales.get("date")), self._source.stock
         except Exception:
             return []
+        wanted = {
+            "revenue": (currency, "icon-revenue"), "invoices": ("فاتورة", "icon-invoices"), "units": ("قطعة", "icon-stock"),
+            "avg_invoice": (currency, "icon-chart"), "avg_day": (currency, "icon-chart"), "avg_month": (currency, "icon-chart"),
+            "stock": ("قطعة", "icon-stock"), "products": ("صنف", "icon-stock"), "stock_value": (currency, "icon-revenue"),
+            "stock_value_sale": (currency, "icon-revenue"),
+        }
+        counted = "stock" in stock.get("measures", {})
+        if has_sales and counted:
+            names = ["revenue", "invoices", "stock"]
+        elif has_sales:
+            names = [m for m in ("revenue", "invoices", "units", "avg_invoice", "avg_day", "avg_month")
+                     if m.startswith("avg_d") or m.startswith("avg_m") or m in self._source.sales["sale_measures"]][:4]
+        elif counted and self.db.is_shop_stock():
+            names = ["stock", "products", *[m for m in ("stock_value", "stock_value_sale") if m in stock["measures"]][:1]]
+        else:
+            return []
         cards = []
-        for metric, unit, icon in (("revenue", currency, "icon-revenue"), ("invoices", "فاتورة", "icon-invoices"), ("stock", "قطعة", "icon-stock")):
+        for metric in names:
+            unit, icon = wanted[metric]
             spec = {"metric": metric, "sort": metric, "dim": "", "filters": {}, "periods": [], "ranked": False, "low": False,
-                    "top_n": 0, "trend": 0, "from_sales": metric != "stock"}
+                    "top_n": 0, "trend": 0, "from_sales": has_sales and metric != "stock"}
             plan = self._compile(spec)
             if not plan:
                 return []
             cards.append({"title": self._measure_label(metric, False), "sql": plan["sql"], "unit": unit, "icon": icon})
-        cards.append({"title": "بنود وصلت حد النواقص", "sql": f"SELECT {len(self.db.check_low_stock())}", "unit": "بند", "icon": "icon-alert"})
+        if counted:
+            cards.append({"title": "بنود وصلت حد النواقص", "sql": f"SELECT {len(self.db.check_low_stock())}", "unit": "بند", "icon": "icon-alert"})
         return cards
+
+    def example_questions(self) -> List[str]:
+        """Questions this data can really answer."""
+        try:
+            sales, stock = self._load().sales, self._source.stock
+        except Exception:
+            return []
+        fields, out = sales.get("fields", {}), []
+        if sales.get("date"):
+            out += ["كم مبيعات آخر 7 أيام؟", "قارن مبيعات هذا الشهر بالشهر السابق"]
+            out += ["مبيعات كل فرع"] if "branch" in fields else ["مبيعات كل قسم"] if {"dept", "category"} & set(fields) else []
+            out += ["شو أكثر صنف مبيعاً؟"] if "product" in fields else ["أعلى فاتورة عنا"] if sales.get("invoice") else []
+        if "stock" in stock.get("measures", {}):
+            out += ["كشف النواقص", "تقرير جرد شامل"]
+        if sales.get("date"):
+            out.insert(4, "شو بتنصحني؟")
+        return out[:6]
 
     def latest_date(self) -> Optional[date]:
         try:
@@ -1944,7 +2014,7 @@ class MetricQueryEngine:
 
     def _compile_unsold(self, fact, spec) -> Optional[Dict[str, Any]]:
         src = self._source
-        if not src.sales.get("sold_key") or not src.sales.get("date") or not self._max_date or "stock" not in fact["measures"]:
+        if not src.sales.get("sold_key") or not src.sales.get("date") or not self._max_date or ("stock" not in fact["measures"] and not self.db.is_sales_only()):
             return None
         if not spec["periods"]:
             end = self._max_date + timedelta(days=1)
@@ -1965,11 +2035,18 @@ class MetricQueryEngine:
         if where is None:
             return None
         name = fact["fields"]["product"][0]
+        group = name if fact["key"] == name else f"{fact['key']}, {name}"
+        not_sold = f"{own} NOT IN (SELECT {sold} FROM {src.sales['base']}{sold_joins} WHERE {' AND '.join(sold_conds)})"
+        if "stock" not in fact["measures"]:  # only sales are known: items sold before and not in this period
+            sql = (f"SELECT {name} AS {src.q('product_name')}, MAX({d}) AS {src.q('آخر_بيع')}, SUM({src.sales['net']}) AS {src.q('إجمالي_المبيعات')} "
+                   f"FROM {fact['base']} JOIN {src.sales['base']} ON {sold} = {own}{where}{' AND' if where else ' WHERE'} {not_sold}"
+                   f" GROUP BY {group} ORDER BY {src.q('إجمالي_المبيعات')} DESC")
+            return {"sql": sql, "item_level": False, "columns": [
+                ("product_name", "الصنف", "text"), ("آخر_بيع", "آخر بيع", "text"), ("إجمالي_المبيعات", "مبيعاته قبل ما يوقف", "money")]}
         stock, alias = fact["measures"]["stock"]
         needed.add(alias)
-        group = name if fact["key"] == name else f"{fact['key']}, {name}"
         sql = (f"SELECT {name} AS {src.q('product_name')}, {stock} AS {src.q('المخزون_الحالي')} FROM {fact['base']}{self._joins(fact, needed)}"
-               f"{where}{' AND' if where else ' WHERE'} {own} NOT IN (SELECT {sold} FROM {src.sales['base']}{sold_joins} WHERE {' AND '.join(sold_conds)})"
+               f"{where}{' AND' if where else ' WHERE'} {not_sold}"
                f" GROUP BY {group} HAVING {stock} > 0 ORDER BY {src.q('المخزون_الحالي')} DESC")
         return {"sql": sql, "item_level": False,
                 "columns": [("product_name", "الصنف", "text"), ("المخزون_الحالي", "المخزون الحالي", "count")]}
@@ -2146,7 +2223,8 @@ class MetricQueryEngine:
     def _empty_text(self, spec: Dict[str, Any]) -> str:
         extra = f" آخر تاريخ بيع في البيانات هو {self._max_date}." if spec["periods"] and self._max_date else ""
         if spec["metric"] == "unsold":
-            return f"كل الأصناف التي عليها مخزون انباع منها شيء{self._where_text(spec)}."
+            which = "" if "stock" in self._source.stock["measures"] else " المسجلة بالمبيعات"
+            return f"كل الأصناف{which or ' التي عليها مخزون'} انباع منها شيء{self._where_text(spec)}."
         return f"لا توجد سجلات{self._where_text(spec)}.{extra}"
 
     def _summary(self, spec, plan, rows, currency) -> str:
@@ -2167,6 +2245,8 @@ class MetricQueryEngine:
                 word = ("أقل" if spec["low"] else "أعلى") + (" هامش ربح" if spec["sort"] == "margin" else " سعر")
                 return f"{word}{where}: {first['product_name']} ({fmt(first[key], 'money')}). يليه {rows[1]['product_name']} ({fmt(rows[1][key], 'money')})."
             return f"عدد الأصناف المطابقة: {len(rows)}، مرتبة من الأعلى سعراً إلى الأقل."
+        if spec["metric"] == "unsold" and "آخر_بيع" in first:
+            return f"عدد الأصناف اللي كانت تنباع وما انباعت{where}: {len(rows)}، أهمها: {first['product_name']} (آخر بيع {str(first['آخر_بيع'])[:10]})."
         if spec["metric"] == "unsold":
             return f"عدد الأصناف التي عليها مخزون ولم تُبع{where}: {len(rows)}، أعلاها مخزوناً: {first['product_name']} ({first['المخزون_الحالي']:,} قطعة)."
         if spec["metric"] == "invoice_list" and not spec["ranked"]:

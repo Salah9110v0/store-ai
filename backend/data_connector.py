@@ -7,6 +7,7 @@ import pandas as pd
 from typing import Dict, Any, List, Tuple, Optional
 import sqlalchemy
 from sqlalchemy import create_engine, inspect, text
+from backend.table_importer import import_file
 from backend.app_paths import get_app_root, get_cache_dir, get_default_config_path
 
 CONFIG_FILE = get_default_config_path()
@@ -76,6 +77,7 @@ class UniversalDataConnector:
         self.last_file_mtime = 0
         self.cached_schema = ""
         self.temp_sqlite_db = None
+        self.imported_tables: List[Dict[str, Any]] = []
 
         # الاتصال الأولي بالمصدر المحفوظ
         self.connect()
@@ -248,13 +250,16 @@ class UniversalDataConnector:
     def load_tabular_file_into_sql(self, file_path: str, file_type: str = "auto"):
         """تحويل ملفات Excel أو CSV تلقائياً إلى قاعدة بيانات SQLite معزولة داخل مجلد الكاش"""
         abs_src = os.path.abspath(file_path)
+        ext = os.path.splitext(file_path)[1].lower()
+        is_csv = (ext == ".csv") or (file_type == "csv" and ext not in [".xlsx", ".xls"])
+        roles = ((self.config or {}).get("column_roles") or {}).get(abs_src) or {}
+        # القراءة قبل إغلاق الاتصال الحالي: إذا الملف معطوب أو مفتوح ببرنامج ثاني تبقى البيانات السابقة شغالة
+        tables = import_file(file_path, is_csv, roles)
+
         src_hash = hashlib.md5(abs_src.encode("utf-8")).hexdigest()[:12]
         cache_db_path = os.path.join(get_cache_dir(), f"store_cache_{src_hash}.db")
-
-        # إغلاق أي اتصالات سابقة لحذف الملف القديم بأمان
         self.close()
         self.temp_sqlite_db = cache_db_path
-
         if os.path.exists(cache_db_path):
             try:
                 os.remove(cache_db_path)
@@ -262,91 +267,39 @@ class UniversalDataConnector:
                 pass
 
         conn = sqlite3.connect(cache_db_path)
-        
-        ext = os.path.splitext(file_path)[1].lower()
-        is_csv = (ext == ".csv") or (file_type == "csv" and ext not in [".xlsx", ".xls"])
-
-        def clean_dataframe_columns(df_in):
-            seen_cols = {}
-            new_columns = []
-            for col in df_in.columns:
-                c = str(col).strip()
-                c = re.sub(r'[^\w\s]', '_', c)
-                c = re.sub(r'_+', '_', c).strip('_')
-                if not c:
-                    c = f"col_{len(new_columns)}"
-                base_c = c
-                count = 1
-                while c in seen_cols:
-                    count += 1
-                    c = f"{base_c}_{count}"
-                seen_cols[c] = True
-                new_columns.append(c)
-
-            df_cleaned = df_in.copy()
-            df_cleaned.columns = new_columns
-
-            # كشف وتوحيد أعمدة التواريخ إلى صيغة ISO القياسية (YYYY-MM-DD)
-            # لتتمكن محركات SQL من الترتيب الزمني والفرز (ORDER BY DESC/ASC) بدقة فائقة
-            for col in df_cleaned.columns:
-                c_lower = str(col).lower()
-                is_date_name = any(k in c_lower for k in [
-                    "date", "time", "created", "updated", "release", "timestamp",
-                    "تاريخ", "وقت", "انشاء", "اصدار", "نشر"
-                ])
-                series = df_cleaned[col]
-                is_text_type = (str(series.dtype) in ['object', 'string', 'str']) or (hasattr(series.dtype, 'kind') and series.dtype.kind in ['O', 'S', 'U'])
-                if isinstance(series, pd.Series) and is_text_type:
-                    non_nulls = series.dropna()
-                    if len(non_nulls) > 0 and (is_date_name or len(non_nulls) <= 2000):
-                        try:
-                            # فحص عينة للتأكد من أنها تواريخ مع تجنب تحذير dateutil
-                            try:
-                                sample_check = pd.to_datetime(non_nulls.iloc[:15], errors="coerce", format="mixed")
-                            except TypeError:
-                                sample_check = pd.to_datetime(non_nulls.iloc[:15], errors="coerce")
-                            if sample_check.notna().sum() >= max(1, len(sample_check) // 2):
-                                try:
-                                    full_parsed = pd.to_datetime(series, errors="coerce", format="mixed")
-                                except TypeError:
-                                    full_parsed = pd.to_datetime(series, errors="coerce")
-                                formatted = full_parsed.dt.strftime('%Y-%m-%d')
-                                # وضع التواريخ القياسية، مع تعيين النصوص غير المؤرخة كـ None لمنع تصدرها ترتيب SQL
-                                df_cleaned[col] = formatted.where(formatted.notna(), None)
-                        except Exception:
-                            pass
-
-            return df_cleaned
-
-        if is_csv:
-            df = None
-            for enc in ["utf-8-sig", "utf-8", "latin1", "cp1256", "iso-8859-1"]:
-                try:
-                    df = pd.read_csv(file_path, encoding=enc)
-                    break
-                except Exception:
-                    continue
-            if df is None:
-                df = pd.read_csv(file_path, on_bad_lines='skip')
-            
-            df = clean_dataframe_columns(df)
-            base_name = os.path.splitext(os.path.basename(file_path))[0]
-            clean_name = re.sub(r"[^\w]", "_", base_name).strip("_").lower() or "data"
-            df.to_sql(clean_name, conn, if_exists="replace", index=False)
-        else:
-            xls = pd.ExcelFile(file_path)
-            for sheet_name in xls.sheet_names:
-                df = pd.read_excel(xls, sheet_name=sheet_name)
-                df = clean_dataframe_columns(df)
-                clean_name = re.sub(r"[^\w]", "_", sheet_name).strip("_").lower() or "sheet1"
-                df.to_sql(clean_name, conn, if_exists="replace", index=False)
-
+        for old in [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]:
+            conn.execute(f"DROP TABLE [{old}]")
+        for t in tables:
+            t.frame.to_sql(t.name, conn, if_exists="replace", index=False)
         conn.commit()
         conn.close()
+        self.imported_tables = [
+            {"name": t.name, "kind": t.kind, "rows": len(t.frame), "columns": t.columns, "notes": t.notes, "currency": t.currency} for t in tables
+        ]
 
         self.sqlite_conn = sqlite3.connect(cache_db_path, check_same_thread=False)
         self.sqlite_conn.row_factory = sqlite3.Row
         self.engine = create_engine(f"sqlite:///{cache_db_path.replace('\\', '/')}")
+
+    def _import_kind(self, table: str) -> str:
+        return next((t["kind"] for t in getattr(self, "imported_tables", []) if t["name"] == table), "")
+
+    def is_daily_summary(self, table: str) -> bool:
+        """ملخص مبيعات: سطر لكل يوم وليس لكل فاتورة"""
+        return self._import_kind(table) == "daily"
+
+    def is_sales_only(self) -> bool:
+        """الملف المستورد فيه مبيعات بدون جدول مخزون"""
+        kinds = {t["kind"] for t in getattr(self, "imported_tables", [])}
+        return bool(kinds & {"sales", "daily"}) and "stock" not in kinds
+
+    def is_shop_stock(self) -> bool:
+        """الملف المستورد فيه جدول أصناف أو مخزون"""
+        return any(t["kind"] == "stock" for t in getattr(self, "imported_tables", []))
+
+    def is_movement_table(self, table: str) -> bool:
+        """جدول مشتريات أو مصاريف: حركات وليست مخزوناً ولا مبيعات"""
+        return self._import_kind(table) == "purchases"
 
     def check_and_sync_live_changes(self):
         """
@@ -492,7 +445,8 @@ class UniversalDataConnector:
     @staticmethod
     def _pick_item_name_col(col_names: List[str]) -> Optional[str]:
         """اختيار عمود اسم الصنف بدقة دون الخلط مع الكود أو اسم الفرع أو التصنيف"""
-        bad_tokens = ["id", "code", "sku", "category", "dept", "branch", "city", "store", "كود", "رمز", "تصنيف", "قسم", "فرع", "مدينة"]
+        people = ["cust", "client", "employee", "cashier", "supplier", "عميل", "زبون", "موظف", "بائع", "كاشير", "مورد"]
+        bad_tokens = ["id", "code", "sku", "category", "dept", "branch", "city", "store", "كود", "رمز", "تصنيف", "قسم", "فرع", "مدينة"] + people
         name_tokens = ["name", "title", "product", "item", "وصف", "اسم", "صنف", "منتج", "لعبة"]
         strict = next(
             (c for c in col_names if any(k in c.lower() for k in name_tokens) and not any(b in c.lower() for b in bad_tokens)),
@@ -501,7 +455,7 @@ class UniversalDataConnector:
         if strict:
             return strict
         return next(
-            (c for c in col_names if any(k in c.lower() for k in ["name", "title", "اسم", "صنف"]) and not any(b in c.lower() for b in ["branch", "category", "dept", "فرع", "قسم", "تصنيف"])),
+            (c for c in col_names if any(k in c.lower() for k in ["name", "title", "اسم", "صنف"]) and not any(b in c.lower() for b in ["branch", "category", "dept", "فرع", "قسم", "تصنيف"] + people)),
             None,
         )
 
@@ -552,7 +506,7 @@ class UniversalDataConnector:
 
                 # تخطي جداول الفواتير والطلبيات لأنها حركات بيع وليست أرصدة مستودع
                 is_orders_tbl = any(k in t.lower() for k in ["order", "sale", "invoice", "طلب", "بيع", "فاتورة"]) or any(k in c.lower() for c in col_names for k in ["order_id", "sale_id", "invoice_id"])
-                if is_orders_tbl:
+                if is_orders_tbl or self.is_movement_table(t):
                     continue
 
                 qty_col = next((c for c in col_names if any(k in c.lower() for k in ["stock", "quantity", "qty", "كمية", "مخزون", "الرصيد"])), None)

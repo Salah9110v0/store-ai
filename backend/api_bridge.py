@@ -9,6 +9,7 @@ from typing import Dict, Any, List, Optional
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.data_connector import UniversalDataConnector
+from backend.table_importer import ROLE_LABELS
 from backend.ai_engine import StoreAIEngine
 from backend.session_manager import ChatSessionManager
 from backend.app_paths import get_app_root, configure_utf8_streams
@@ -667,6 +668,7 @@ class StoreAPIBridge:
             probe.last_file_mtime = 0
             probe.cached_schema = ""
             probe.temp_sqlite_db = None
+            probe.imported_tables = []
             probe.config = {
                 "source_type": src_type,
                 "file_path": file_path,
@@ -699,6 +701,7 @@ class StoreAPIBridge:
                 "source_type": effective_type,
                 "file_path": file_path,
                 "cloud_config": norm_cloud,
+                "column_roles": prev_cfg.get("column_roles") or {},
             }
             self.dc.config = cfg
             ok, msg = self.dc.connect()
@@ -734,6 +737,30 @@ class StoreAPIBridge:
                 "success": False,
                 "error": f"فشل الاتصال بمصدر البيانات: {str(e)}"
             }
+
+    KIND_LABELS = {"sales": "مبيعات", "daily": "ملخص مبيعات يومي", "stock": "أصناف ومخزون", "items": "أصناف مأخوذة من المبيعات", "purchases": "مشتريات", "": "بيانات عامة"}
+
+    def get_import_report(self) -> Dict[str, Any]:
+        """كيف فهم البرنامج ملف Excel/CSV النشط: نوع كل جدول ومعنى كل عمود وما تم تنظيفه"""
+        tables = [{**t, "kind_label": self.KIND_LABELS.get(t["kind"], "")} for t in self.dc.imported_tables]
+        is_file = self.dc.config.get("source_type") in ("excel", "csv")
+        return {"tables": tables if is_file else [], "roles": [{"id": k, "label": v} for k, v in ROLE_LABELS.items()]}
+
+    def save_column_roles(self, roles: Dict[str, str]) -> Dict[str, Any]:
+        """حفظ تصحيح المستخدم لمعاني أعمدة الملف النشط وإعادة قراءته (المفتاح: اسم العمود كما هو في الملف)"""
+        path = self.dc.config.get("file_path", "")
+        if self.dc.config.get("source_type") not in ("excel", "csv") or not path:
+            return {"success": False, "error": "هذا الخيار لملفات Excel و CSV فقط."}
+        if self.privacy.is_locked():  # otherwise a cost column could be renamed to a visible one
+            return {"success": False, "error": "افتح وضع المدير برمز الـ PIN حتى تغيّر معاني الأعمدة."}
+        clean = {str(k): str(v) for k, v in (roles or {}).items() if v in ROLE_LABELS}
+        key, saved = os.path.abspath(path), dict(self.dc.config.get("column_roles") or {})
+        before = dict(self.dc.config)
+        self.dc.config = {**before, "column_roles": {**saved, key: clean}}
+        result = self.update_data_source(before["source_type"], path, before.get("cloud_config"))
+        if not result.get("success"):
+            self.dc.config = before
+        return result
 
     def open_file_dialog(self, file_type: str = "") -> Optional[str]:
         """فتح نافذة اختيار ملف محلية مخصصة بحسب نوع المصدر المحدد (Excel, SQLite, CSV)"""
@@ -1241,7 +1268,8 @@ class StoreAPIBridge:
             # 1. أبرز النتائج التنفيذية
             pdf.set_font("ArabicDoc", "B", 12)
             pdf.set_text_color(15, 23, 42)
-            pdf.cell(0, 8, "أولاً: الملخص التنفيذي وأبرز المؤشرات", new_x="LMARGIN", new_y="NEXT", align="R")
+            number = iter(("أولاً", "ثانياً", "ثالثاً", "رابعاً", "خامساً"))  # a section without data is skipped
+            pdf.cell(0, 8, f"{next(number)}: الملخص التنفيذي وأبرز المؤشرات", new_x="LMARGIN", new_y="NEXT", align="R")
             pdf.set_fill_color(241, 245, 249)
             pdf.set_text_color(30, 41, 59)
             pdf.set_font("ArabicDoc", "", 10.5)
@@ -1257,7 +1285,7 @@ class StoreAPIBridge:
             if comp.get("has_comparison"):
                 pdf.set_font("ArabicDoc", "B", 12)
                 pdf.set_text_color(15, 23, 42)
-                pdf.cell(0, 8, "ثانياً: مقارنة الأداء الدوري", new_x="LMARGIN", new_y="NEXT", align="R")
+                pdf.cell(0, 8, f"{next(number)}: مقارنة الأداء الدوري", new_x="LMARGIN", new_y="NEXT", align="R")
                 wk = comp["weekly"]
                 mo = comp["monthly"]
                 comp_rows = [
@@ -1272,7 +1300,7 @@ class StoreAPIBridge:
             if top_p.get("labels") and top_p.get("data"):
                 pdf.set_font("ArabicDoc", "B", 12)
                 pdf.set_text_color(15, 23, 42)
-                pdf.cell(0, 8, "ثالثاً: أعلى الأصناف حركةً ومبيعاً", new_x="LMARGIN", new_y="NEXT", align="R")
+                pdf.cell(0, 8, f"{next(number)}: أعلى الأصناف حركةً ومبيعاً", new_x="LMARGIN", new_y="NEXT", align="R")
                 top_rows = [[lbl, val] for lbl, val in list(zip(top_p["labels"], top_p["data"]))[:8]]
                 self._write_rtl_pdf_table(pdf, ["الصنف", "الإجمالي / الكمية"], top_rows)
                 pdf.ln(3)
@@ -1282,7 +1310,7 @@ class StoreAPIBridge:
             if alerts:
                 pdf.set_font("ArabicDoc", "B", 12)
                 pdf.set_text_color(15, 23, 42)
-                pdf.cell(0, 8, "رابعاً: أهم تنبيهات رادار التدقيق الذكي", new_x="LMARGIN", new_y="NEXT", align="R")
+                pdf.cell(0, 8, f"{next(number)}: أهم تنبيهات رادار التدقيق الذكي", new_x="LMARGIN", new_y="NEXT", align="R")
                 al_rows = [
                     [
                         a.get("badge", ""),
@@ -1299,7 +1327,7 @@ class StoreAPIBridge:
             if po_items:
                 pdf.set_font("ArabicDoc", "B", 12)
                 pdf.set_text_color(15, 23, 42)
-                pdf.cell(0, 8, "خامساً: أولويات إعادة التوريد (تغطية 14 يوم)", new_x="LMARGIN", new_y="NEXT", align="R")
+                pdf.cell(0, 8, f"{next(number)}: أولويات إعادة التوريد (تغطية 14 يوم)", new_x="LMARGIN", new_y="NEXT", align="R")
                 po_rows = [
                     [
                         it.get("product_name", ""),
