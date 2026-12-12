@@ -9,6 +9,7 @@ import io
 import os
 import re
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -363,7 +364,98 @@ def clean_table(raw: pd.DataFrame, name: str, overrides: Optional[Dict[str, str]
         body = _drop_report_rows(body, header, roles, notes).reset_index(drop=True)
     roles = _settle_roles(roles, header, overrides)
 
+    found = _roles_from_values(body, roles, [str(h or "").strip() in overrides for h in header])
+    if found:
+        roles = [found.get(i, r) for i, r in enumerate(roles)]
+        shown = "، ".join(f"{header[i] if not _is_empty(header[i]) else f'عمود {i + 1}'} = {ROLE_LABELS[r]}" for i, r in found.items())
+        notes.append(f"أسماء بعض الأعمدة مش واضحة، فعرفت معناها من محتواها: {shown}. تأكد منها.")
     return build_table(name, body, header, roles, notes)
+
+
+_PAYMENT_VALUES = re.compile(r"نقد|كاش|فيزا|بطاق|ماستر|مدى|كليك|محفظ|شيك|آجل|اجل|ذمم|cash|card|visa|master|credit|wallet|cheque", re.IGNORECASE)
+_BRANCH_VALUES = re.compile(r"^(?:فرع|معرض|محل|مستودع|branch|store|shop)\b", re.IGNORECASE)
+
+
+def _roles_from_values(body: pd.DataFrame, roles: List[str], fixed: List[bool]) -> Dict[int, str]:
+    """Roles of columns whose names say nothing ("Field3", no header at all), found from how the values relate.
+
+    A sales table gives itself away: one number times another gives a third, and the price belongs to the item.
+    Nothing is returned unless that relation holds, so other data is never mistaken for sales.
+    """
+    known = set(roles) - {""}
+    if len(body) < 8 or {"stock", "min_level"} & known or ({"date"} <= known and {"total", "net"} & known and {"product", "code", "invoice"} & known):
+        return {}
+    sample = body.iloc[:3000].reset_index(drop=True)
+    free = [i for i, r in enumerate(roles) if not r and not fixed[i]]
+    dates = {i: d for i in free if (d := _parse_dates(sample.iloc[:, i], False)[0]) is not None}
+    numbers: Dict[int, pd.Series] = {}
+    for i, role in enumerate(roles):
+        if i in dates or role in ("date", "time", "phone"):
+            continue
+        parsed = _parse_numbers(sample.iloc[:, i], role)
+        values = pd.to_numeric(parsed if parsed is not None else sample.iloc[:, i], errors="coerce")
+        if values.notna().mean() > 0.9:
+            numbers[i] = values
+    if "date" not in known and not dates:
+        return {}
+    out: Dict[int, str] = {}
+    amount = None
+    for c, total in numbers.items():
+        for a, b in combinations([i for i in numbers if i != c], 2):
+            left, right = numbers[a], numbers[b]
+            if left.nunique() < 2 or right.nunique() < 2 or roles[c] in ("qty", "unit_price", "cost"):
+                continue
+            if ((left * right - total).abs() <= 0.011 + total.abs() * 0.0005).mean() > 0.95:
+                amount = (a, b, c)
+                break
+        if amount:
+            break
+    if not amount:
+        return {}
+    a, b, c = amount
+    whole = lambda i: (numbers[i] % 1 == 0).mean()  # noqa: E731
+    qty, price = sorted((a, b), key=lambda i: (roles[i] != "qty", roles[i] == "unit_price", -whole(i), numbers[i].median()))
+    for i, role in ((qty, "qty"), (price, "unit_price"), (c, "total")):
+        if i in free and role not in known:
+            out[i] = role
+    if "date" not in known:
+        out[next(iter(dates))] = "date"
+
+    words = [i for i in free if i not in dates and i not in numbers and sample.iloc[:, i].notna().mean() > 0.5
+             and sample.iloc[:, i].dropna().map(lambda v: bool(re.search(r"[^\W\d_]", str(v)))).mean() > 0.6]
+    text = {i: sample.iloc[:, i].astype(str) for i in range(len(roles))}
+
+    def decides(one: int, other: pd.Series) -> bool:
+        groups = other.groupby(text[one])
+        big = groups.size()[lambda s: s > 1].index
+        return len(big) > 1 and (groups.nunique().loc[big] == 1).mean() > 0.9
+
+    if not {"product", "code"} & known:
+        items = [i for i in words if text[i].nunique() > 1 and decides(i, numbers[price])]
+        if items:
+            out[max(items, key=lambda i: text[i].nunique())] = "product"
+    item = next((i for i, r in [*out.items(), *enumerate(roles)] if r == "product"), None)
+    for i in [w for w in words if w not in out]:
+        values = sample.iloc[:, i].dropna().astype(str)
+        taken = known | set(out.values())
+        if "payment" not in taken and values.map(lambda v: bool(_PAYMENT_VALUES.search(v))).mean() > 0.7:
+            out[i] = "payment"
+        elif "branch" not in taken and values.map(lambda v: bool(_BRANCH_VALUES.search(v))).mean() > 0.9:
+            out[i] = "branch"
+        elif "category" not in taken and item is not None and text[i].nunique() > 1 and decides(item, text[i]):
+            out[i] = "category"
+    if "invoice" not in known:
+        day = next((i for i, r in [*out.items(), *enumerate(roles)] if r == "date"), None)
+        ids = [i for i in free if i not in out and i not in words and text[i].nunique() > len(sample) * 0.15 and decides(i, text[day])]
+        ids = [i for i in ids if (text[i] != text[i].shift()).sum() <= text[i].nunique() * 1.05]  # the rows of one invoice follow each other
+        if ids:
+            out[ids[0]] = "invoice"
+    who = [i for i in words if i not in out]
+    if "customer" not in known and len(who) == 1 and text[who[0]].nunique() > 1 and "invoice" in known | set(out.values()):
+        number = next(i for i, r in [*out.items(), *enumerate(roles)] if r == "invoice")
+        if decides(number, text[who[0]]):
+            out[who[0]] = "customer"
+    return out
 
 
 def build_table(name: str, body: pd.DataFrame, header: List[Any], roles: List[str], notes: List[str]) -> ImportedTable:

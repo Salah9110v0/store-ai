@@ -204,6 +204,21 @@ def test_sales_without_an_item_list_still_know_prices_and_stopped_items(connect)
     assert dc.check_low_stock() == [] and "كشف النواقص" not in engine.example_questions()
 
 
+@pytest.mark.parametrize("names", [["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"], None])
+def test_columns_without_useful_names_are_understood_from_their_values(connect, names):
+    """"F1", "F2"... or no header row at all."""
+    def write(path):
+        frame = SHOP.set_axis(names, axis=1) if names else SHOP
+        frame.to_excel(path, index=False, header=bool(names), sheet_name="Sheet1")
+
+    dc = connect(write)
+    for question, expected in TRUTH.items():
+        assert number(dc, question) == pytest.approx(expected, abs=0.01), question
+    roles = {c["role"] for c in dc.imported_tables[0]["columns"]}
+    assert {"invoice", "date", "customer", "product", "category", "qty", "unit_price", "total"} <= roles
+    assert any("تأكد منها" in n for n in dc.imported_tables[0]["notes"])
+
+
 def test_daily_summary_counts_the_written_invoices(connect):
     daily = SHOP.groupby("تاريخ الفاتورة").agg(n=("رقم الفاتورة", "nunique"), s=("الإجمالي", "sum")).reset_index().set_axis(["اليوم", "عدد الفواتير", "المبيعات"], axis=1)
     engine = MetricQueryEngine(connect(_excel("ملخص", daily)))
