@@ -2,7 +2,7 @@ import os
 import sys
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
 
 # Add project root to path
@@ -54,6 +54,7 @@ class StoreAPIBridge:
         report.update({
             "title": self.LOCKED_TITLE,
             "scenario": "privacy_locked",
+            "source_label": "مقفول",
             "deep_analysis": "الجواب بيعتمد على أسعار التكلفة أو الأرباح، وهي مخفية بوضع الموظف. افتح وضع المدير برمز الـ PIN واسأل مرة ثانية.",
         })
         return report
@@ -347,6 +348,10 @@ class StoreAPIBridge:
         months = self.ai.metrics.breakdown("revenue", ("month",))[-12:]
         if not months:
             return None
+        last_day = self.ai.metrics.latest_date()
+        if last_day and (last_day + timedelta(days=1)).month == last_day.month:
+            # شهر غير مكتمل: نوضحه حتى لا يبدو نزولاً في المبيعات
+            months[-1] = (f"{months[-1][0]} (حتى يوم {last_day.day})", months[-1][1])
         products = self.ai.metrics.breakdown("units", ("product",), top_n=6)
         cats = self.ai.metrics.breakdown("revenue", ("category", "dept", "branch"))
         if len(cats) > 7:
@@ -927,6 +932,7 @@ class StoreAPIBridge:
         rtl_headers = [str(h) for h in reversed(headers)]
         pdf.set_font("ArabicDoc", "", 10)
         pdf.set_text_color(15, 23, 42)
+        pdf.set_fill_color(241, 245, 249)  # لون الصفوف المتبادلة، وإلا يبقى لون الترويسة الداكن
         headings_style = FontFace(emphasis="BOLD", color=(255, 255, 255), fill_color=(30, 41, 59))
         with pdf.table(
             text_align="RIGHT",
@@ -945,7 +951,8 @@ class StoreAPIBridge:
                 if len(row_list) < len(headers):
                     row_list.extend([""] * (len(headers) - len(row_list)))
                 for val in reversed(row_list[:len(headers)]):
-                    txt = "" if val is None else str(val)
+                    # الخط العربي لا يحتوي الرموز التعبيرية، ووجودها يخرّب ترتيب الأرقام المجاورة
+                    txt = "" if val is None else re.sub(r"[\U00010000-\U0010ffff\u2600-\u27bf\u23f3\ufe0f]", "", str(val)).strip()
                     r_obj.cell(txt if txt else " ")
 
     def export_pdf(

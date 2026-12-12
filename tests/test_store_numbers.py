@@ -103,7 +103,8 @@ def test_order_by_clause_is_not_broken_by_the_sanitizer(engine):
 def test_charts_show_latest_months_real_names_and_chat_totals(bridge):
     charts = bridge.get_charts_data()
     months = truth("SELECT substr(sale_date, 1, 7) m, SUM(net_amount) FROM sales GROUP BY m ORDER BY m")[-12:]
-    assert charts["sales_trend"]["labels"] == [m for m, _ in months]
+    assert [label[:7] for label in charts["sales_trend"]["labels"]] == [m for m, _ in months]
+    assert charts["sales_trend"]["labels"][-1] == "2026-11 (حتى يوم 15)"
     assert charts["sales_trend"]["data"] == pytest.approx([v for _, v in months], abs=0.01)
     assert not any(label.isdigit() for label in charts["top_products"]["labels"])
     assert sum(charts["categories"]["data"]) == pytest.approx(truth("SELECT SUM(subtotal) FROM sale_items")[0][0], abs=0.1)
