@@ -16,12 +16,16 @@ class SQLBuilder:
         get_llama_fn: Optional[Callable[[], Any]] = None,
         chat_fn: Optional[Callable[..., Any]] = None,
         history_fn: Optional[Callable[[], List[Dict[str, Any]]]] = None,
+        latest_date_fn: Optional[Callable[[], Any]] = None,
+        hints_fn: Optional[Callable[[str], List[str]]] = None,
     ):
         self.db = db
         self.intent_analyzer = intent_analyzer or IntentAnalyzer()
         self._get_llama_fn = get_llama_fn or (lambda: None)
         self._chat_fn = chat_fn or (lambda llama, **kw: llama.create_chat_completion(**kw))
         self._history_fn = history_fn or (lambda: [])
+        self._latest_date_fn = latest_date_fn or (lambda: None)
+        self._hints_fn = hints_fn or (lambda prompt: [])
 
     def is_standard_schema(self) -> bool:
         """Return True if database matches standard relational store schema (pc_store)."""
@@ -41,6 +45,28 @@ class SQLBuilder:
             if item.get("sql"):
                 lines.append(f"  Previous SQL: {str(item.get('sql'))[:160]}")
         return "\n".join(lines) + "\n\n"
+
+    def _business_rules(self, schema: str, prompt: str) -> str:
+        """Facts the model cannot guess: which column is real revenue and where the data ends."""
+        rules = []
+        if "net_amount" in schema:
+            rules.append("- Sales / revenue (مبيعات، إيراد، دخل) = SUM(net_amount). total_amount is before discount.")
+        latest = self._latest_date_fn()
+        if latest and re.search(r"يوم|اسبوع|شهر|سنه|عام|اخر|تاريخ|حاليا", normalize_arabic(prompt)):
+            rules.append(f"- The data ends on {latest}; use it instead of DATE('now') when the question names a period.")
+        else:
+            rules.append("- The question names no period: do not filter by date.")
+        hints = self._hints_fn(prompt)
+        if hints:
+            rules.append("- Filters that match the words of this question (copy the needed ones exactly):")
+            rules.extend(hints)
+        return ("Business Rules:\n" + "\n".join(rules) + "\n") if rules else ""
+
+    @staticmethod
+    def wants_inventory(prompt: str) -> bool:
+        """True only when the question is about stock, so unmatched questions are not answered with a stock list."""
+        norm = normalize_arabic(prompt)
+        return any(w in norm for w in ("جرد", "مخزون", "متوفر", "رصيد", "بضاعه", "بضائع", "المستودع", "كل المنتجات", "كل القطع", "كافه الاصناف"))
 
     @staticmethod
     def is_empty_or_zero_where_result(rows: List[Dict[str, Any]], sql: str) -> bool:
@@ -79,8 +105,10 @@ class SQLBuilder:
         s = re.sub(r"'(?:''|[^'])*'", _stash_literal, s)
         s = re.sub(r":([^\s\),]+)", r"[\1]", s)
         s = re.sub(r"\b(SUM|AVG|COUNT|MAX|MIN|ROUND)\s*\(\s*([^\(\)]+?)\s+(AS\b|FROM\b)", r"\1(\2) \3", s, flags=re.IGNORECASE)
-        s = re.sub(r"\bAS\s+([^,\[\]\(\)\s]+(?:\s+[^,\[\]\(\)\s]+)+?)\s+(FROM\b|WHERE\b|GROUP\b|ORDER\b|,)", r"AS [\1] \2", s, flags=re.IGNORECASE)
-        s = re.sub(r"\bORDER\s+BY\s+([^,\[\]\(\)\s]+(?:\s+[^,\[\]\(\)\s]+)+?)\s+(ASC\b|DESC\b|LIMIT\b|;|$)", r"ORDER BY [\1] \2", s, flags=re.IGNORECASE)
+        # Quote multi-word Arabic aliases only; Latin words here are SQL keywords or table.column names
+        ar_name = r"([\u0600-\u06FF][\w]*(?:\s+[\u0600-\u06FF][\w]*)+)"
+        s = re.sub(rf"\bAS\s+{ar_name}(?=\s*(?:,|$|FROM\b|WHERE\b|GROUP\b|ORDER\b))", r"AS [\1]", s, flags=re.IGNORECASE)
+        s = re.sub(rf"\bORDER\s+BY\s+{ar_name}(?=\s*(?:,|$|ASC\b|DESC\b|LIMIT\b))", r"ORDER BY [\1]", s, flags=re.IGNORECASE)
 
         if d in ("sqlite", "mssql"):
             s = re.sub(r'"([^"]+)"', r"[\1]", s)
@@ -126,7 +154,7 @@ class SQLBuilder:
 Database Schema:
 {schema}
 {distinct_ctx}
-{history_ctx}User Question (in Arabic): "{prompt}"
+{self._business_rules(schema, prompt)}{history_ctx}User Question (in Arabic): "{prompt}"
 
 Critical Intent & Dialect Rules:
 {dialect_rules}
@@ -149,7 +177,7 @@ SQL Query:"""
                     {"role": "system", "content": f"You are an expert {dialect_label} query generator. Output ONLY the raw executable SQL SELECT query."},
                     {"role": "user", "content": llm_prompt},
                 ],
-                max_tokens=180,
+                max_tokens=320,
                 temperature=0.0,
             )
             raw = res.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
@@ -175,7 +203,7 @@ SQL Query:"""
 Database Schema:
 {schema}
 {distinct_ctx}
-User Question: "{prompt}"
+{self._business_rules(schema, prompt)}User Question: "{prompt}"
 Failed Query: {failed_sql}
 Error / Feedback: {error_msg}
 
@@ -188,7 +216,7 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
                     {"role": "system", "content": f"You are an expert {dialect_label} debugger. Output ONLY the corrected raw SELECT query."},
                     {"role": "user", "content": retry_prompt},
                 ],
-                max_tokens=180,
+                max_tokens=320,
                 temperature=0.0,
             )
             raw = res.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
@@ -280,6 +308,9 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
             low_cond = self.db.get_low_stock_threshold_rule(i_cols, i_qty)
             q_i_tbl = self.db._quote_identifier(i_tbl)
             q_i_qty = self.db._quote_identifier(i_qty)
+            if intent["branch"] and i_branch:
+                clean_b = escape_sql_literal(intent["branch"].replace("فرع", "").strip())
+                low_cond = f"({low_cond}) AND {self.db._quote_identifier(i_branch)} LIKE '%{clean_b}%'"
             return f"SELECT * FROM {q_i_tbl} WHERE {low_cond} ORDER BY {q_i_qty} ASC", "low_stock"
 
         if intent["is_profit"] and i_price and i_cost:
@@ -352,6 +383,9 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
                 where_clause = f"({where_clause}) AND ([{i_branch}] LIKE '%{clean_branch}%')"
             return f"SELECT * FROM [{i_tbl}] WHERE {where_clause} LIMIT 100", "product_inventory"
 
+        if not self.wants_inventory(prompt):
+            return "", "no_match"
+
         if intent["branch"] and i_branch:
             clean_branch = escape_sql_literal(intent["branch"].replace("فرع", "").strip())
             return f"SELECT * FROM [{i_tbl}] WHERE [{i_branch}] LIKE '%{clean_branch}%' LIMIT 100", "full_inventory"
@@ -376,22 +410,25 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
             where_branch = "AND b.city = 'عمان'"
 
         if intent["is_category_price"]:
+            # stock is summed per product first, so products are not counted once per branch
             return (
                 "SELECT c.category_name AS [التصنيف], COUNT(p.product_id) AS [عدد_الأصناف], "
                 "ROUND(AVG(p.selling_price), 2) AS [متوسط_السعر], ROUND(MIN(p.selling_price), 2) AS [أدنى_سعر], "
                 "ROUND(MAX(p.selling_price), 2) AS [أعلى_سعر], COALESCE(SUM(i.quantity), 0) AS [إجمالي_المخزون] "
                 "FROM categories c JOIN products p ON c.category_id = p.category_id "
-                "LEFT JOIN inventory i ON p.product_id = i.product_id GROUP BY c.category_id ORDER BY [عدد_الأصناف] DESC",
+                "LEFT JOIN (SELECT product_id, SUM(quantity) AS quantity FROM inventory GROUP BY product_id) i "
+                "ON p.product_id = i.product_id GROUP BY c.category_id, c.category_name ORDER BY [عدد_الأصناف] DESC",
                 "category_analysis",
             )
 
         if intent["is_category_sales"]:
             return (
-                "SELECT c.category_name AS [التصنيف], COUNT(DISTINCT s.sale_id) AS [عدد_الفواتير], "
+                f"SELECT c.category_name AS [التصنيف], COUNT(DISTINCT s.sale_id) AS [عدد_الفواتير], "
                 "SUM(si.quantity) AS [القطع_المباعة], ROUND(SUM(si.subtotal), 2) AS [إجمالي_المبيعات] "
                 "FROM categories c JOIN products p ON c.category_id = p.category_id "
-                "JOIN sale_items si ON p.product_id = si.product_id JOIN sales s ON si.sale_id = s.sale_id "
-                "GROUP BY c.category_id ORDER BY [إجمالي_المبيعات] DESC",
+                f"JOIN sale_items si ON p.product_id = si.product_id JOIN sales s ON si.sale_id = s.sale_id "
+                f"JOIN branches b ON s.branch_id = b.branch_id WHERE 1=1 {where_branch} "
+                "GROUP BY c.category_id, c.category_name ORDER BY [إجمالي_المبيعات] DESC",
                 "category_sales",
             )
 
@@ -408,7 +445,8 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
             return (
                 "SELECT b.branch_name, b.city, b.manager_name, COUNT(s.sale_id) AS total_orders, "
                 "ROUND(SUM(s.net_amount), 2) AS total_revenue_jod, ROUND(AVG(s.net_amount), 2) AS avg_invoice_jod "
-                "FROM sales s JOIN branches b ON s.branch_id = b.branch_id GROUP BY b.branch_name ORDER BY total_revenue_jod DESC",
+                f"FROM sales s JOIN branches b ON s.branch_id = b.branch_id WHERE 1=1 {where_branch} "
+                "GROUP BY b.branch_id, b.branch_name, b.city, b.manager_name ORDER BY total_revenue_jod DESC",
                 "branch_sales",
             )
 
@@ -471,14 +509,19 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
                 "date_sales_summary",
             )
 
+        if not (intent["is_full_inv"] or self.wants_inventory(user_prompt)):
+            return "", "no_match"
+
+        # one column per branch, read from the data instead of fixed branch names
+        _, branch_rows, _ = self.db.execute_query(f"SELECT b.branch_id, b.branch_name FROM branches b WHERE 1=1 {where_branch} ORDER BY b.branch_id")
+        per_branch = "".join(
+            f"SUM(CASE WHEN b.branch_id = {int(b['branch_id'])} THEN i.quantity ELSE 0 END) AS {self.db._quote_identifier(str(b['branch_name']))}, "
+            for b in branch_rows[:8]
+        )
         return (
-            f"SELECT p.product_name AS product_name, c.category_name AS category_name, p.selling_price AS price_jod, "
-            f"SUM(CASE WHEN b.branch_name LIKE '%الجاردنز%' THEN i.quantity ELSE 0 END) AS qty_gardens, "
-            f"SUM(CASE WHEN b.branch_name LIKE '%مرج الحمام%' THEN i.quantity ELSE 0 END) AS qty_marj, "
-            f"SUM(CASE WHEN b.branch_name LIKE '%إربد%' THEN i.quantity ELSE 0 END) AS qty_irbid, "
-            f"SUM(CASE WHEN b.branch_name LIKE '%العقبة%' THEN i.quantity ELSE 0 END) AS qty_aqaba, "
-            f"SUM(i.quantity) AS total_stock "
+            f"SELECT p.product_name AS product_name, c.category_name AS category_name, p.selling_price AS selling_price, "
+            f"{per_branch}SUM(i.quantity) AS total_stock "
             f"FROM inventory i JOIN products p ON i.product_id = p.product_id JOIN categories c ON p.category_id = c.category_id "
-            f"JOIN branches b ON i.branch_id = b.branch_id WHERE 1=1 {where_branch} GROUP BY p.product_id ORDER BY total_stock DESC LIMIT 25",
+            f"JOIN branches b ON i.branch_id = b.branch_id WHERE 1=1 {where_branch} GROUP BY p.product_id, p.product_name, c.category_name, p.selling_price ORDER BY total_stock DESC LIMIT 500",
             "full_inventory",
         )

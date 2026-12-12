@@ -2,6 +2,7 @@
 
 import os
 import sys
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -9,7 +10,9 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from backend.data_connector import UniversalDataConnector
 from backend.ai.llm_runtime import LLMRuntime
 from backend.ai.intent_analyzer import IntentAnalyzer, normalize_arabic
-from backend.ai.schema_profiler import SchemaProfiler, format_limit_query, get_sql_dialect
+from backend.ai.advisor import GREETING_REPLY, build_advice, is_advice_question, is_greeting
+from backend.ai.metric_query import MetricQueryEngine, asks_for_one_number
+from backend.ai.schema_profiler import SchemaProfiler
 from backend.ai.sql_builder import SQLBuilder
 from backend.ai.chart_advisor import ChartAdvisor
 from backend.ai.report_formatter import ReportFormatter
@@ -29,15 +32,21 @@ class StoreAIEngine:
     ):
         self.db = db or UniversalDataConnector()
         self.conversation_history: List[Dict[str, Any]] = []
+        self.last_metric_spec: Optional[Dict[str, Any]] = None
+        self._session_id: Optional[str] = None
+        self._session_contexts: Dict[str, Dict[str, Any]] = {}
 
         self.runtime = LLMRuntime(ollama_url=ollama_url, model_name=model_name)
         self.intent_analyzer = IntentAnalyzer()
+        self.metrics = MetricQueryEngine(self.db)
         self.sql_builder = SQLBuilder(
             db=self.db,
             intent_analyzer=self.intent_analyzer,
             get_llama_fn=lambda: self._get_llama(),
             chat_fn=lambda llama, **kw: self._safe_chat_completion(llama, **kw),
             history_fn=lambda: self.conversation_history,
+            latest_date_fn=lambda: self.metrics.latest_date(),
+            hints_fn=lambda prompt: self.metrics.hints(prompt),
         )
         self.profiler = SchemaProfiler(
             db=self.db,
@@ -52,15 +61,7 @@ class StoreAIEngine:
             sanitize_fn=lambda sql, d=None: self._sanitize_sql_for_execution(sql, dialect=d),
             retry_sql_fn=lambda p, sql, err: self.retry_sql_with_llm(p, sql, err),
         )
-        self.formatter = ReportFormatter(
-            get_llama_fn=lambda: self._get_llama(),
-            chat_fn=lambda llama, **kw: self._safe_chat_completion(llama, **kw),
-            ollama_check_fn=lambda: self.is_ollama_available(),
-            history_fn=lambda: self.conversation_history,
-            currency_fn=lambda: self.detect_currency_symbol(),
-            ollama_url=ollama_url,
-            model_name=model_name,
-        )
+        self.formatter = ReportFormatter(currency_fn=lambda: self.detect_currency_symbol())
 
     @property
     def last_entity(self) -> Dict[str, Optional[str]]:
@@ -144,81 +145,126 @@ class StoreAIEngine:
             prompt, scenario, summary_stats, sample_items, currency_symbol=currency_symbol
         )
 
+    def set_session(self, session_id: Optional[str]):
+        """Keep the follow-up context of each chat separate, so one chat never answers from another."""
+        if session_id == self._session_id:
+            return
+        if self._session_id is not None:
+            self._session_contexts[self._session_id] = {
+                "history": self.conversation_history,
+                "entity": self.intent_analyzer.last_entity,
+                "metric": self.last_metric_spec,
+            }
+        saved = self._session_contexts.pop(session_id, None) if session_id else None
+        self.conversation_history = saved["history"] if saved else []
+        self.intent_analyzer.last_entity = saved["entity"] if saved else {"product": None, "branch": None, "category": None}
+        self.last_metric_spec = saved["metric"] if saved else None
+        self._session_id = session_id
+
+    def _run_rules(self, prompt: str) -> Tuple[str, str, List[str], List[Dict[str, Any]]]:
+        """Answer with the fixed report queries. Empty rows when the question matches none of them."""
+        router = self.rule_based_query_router if self.is_standard_schema() else self.generate_smart_sql
+        sql, scenario = router(prompt)
+        if not sql:
+            return "", "no_match", [], []
+        columns, rows, error = self.db.execute_query(sql)
+        return (sql, scenario, columns, rows) if not error else ("", "no_match", [], [])
+
+    def _run_llm(self, prompt: str) -> Tuple[str, List[str], List[Dict[str, Any]], bool]:
+        """Let the local model write SQL, retry once on an error or an empty result. Last value: the model ran."""
+        sql = self.generate_sql_with_llm(prompt)
+        if not sql:
+            return "", [], [], False
+        columns, rows, error = self.db.execute_query(sql)
+        one_number = asks_for_one_number(prompt)
+        asked = " ".join([h["user"] for h in self.conversation_history[-2:]] + [prompt])
+
+        def not_one_number(r) -> bool:
+            return one_number and (len(r) > 1 or not any(
+                isinstance(v, (int, float, Decimal)) for row in r for v in row.values()))
+
+        def unusable(r, q) -> bool:
+            return SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or not self.metrics.literals_match(q, asked)
+
+        if error or unusable(rows, sql):
+            if error:
+                feedback = error
+            elif rows and not_one_number(rows):
+                feedback = "The question asks for ONE number. Return exactly one row with one aggregate (COUNT, SUM or AVG) and no GROUP BY."
+            else:
+                feedback = (
+                    "Query executed with 0 rows / COUNT=0 because the WHERE filter literal did not match "
+                    "the exact stored string. Use EXACT Distinct Values from schema or LIKE '%keyword%'."
+                )
+            retry_sql = self.retry_sql_with_llm(prompt, sql, feedback)
+            if retry_sql:
+                r_cols, r_rows, r_err = self.db.execute_query(retry_sql)
+                if not r_err and (error or not unusable(r_rows, retry_sql)):
+                    sql, columns, rows, error = retry_sql, r_cols, r_rows, r_err
+        if error or not_one_number(rows) or not self.metrics.literals_match(sql, asked) or not any(v is not None for row in rows for v in row.values()):
+            return sql, [], [], True
+        return sql, columns, rows, True
+
     def process_manager_request(self, user_prompt: str) -> Dict[str, Any]:
-        """Process Arabic manager query through intent, SQL execution, and executive formatting."""
+        """Answer in order of reliability: computed metrics, fixed reports, the model, then an honest "I don't know"."""
         self.extract_and_update_entities(user_prompt)
         resolved_prompt = self.resolve_context_prompt(user_prompt)
+        currency = self.detect_currency_symbol()
+
+        report = None
+        if is_advice_question(user_prompt):
+            advice = build_advice(self.db, self.metrics, currency)
+            if advice:
+                report = self.formatter.format_advice_report(user_prompt, advice)
+        if report is None:
+            answer = self.metrics.answer(user_prompt, self.last_metric_spec, currency)
+            if answer is None and resolved_prompt != user_prompt:
+                answer = self.metrics.answer(resolved_prompt, self.last_metric_spec, currency)
+            if answer:
+                self.last_metric_spec = answer["spec"]
+                report = self.formatter.format_metric_report(user_prompt, answer, currency)
+        if report is None:
+            report = self._answer_unknown(user_prompt, resolved_prompt)
+
+        self.conversation_history.append({
+            "user": user_prompt,
+            "title": report["title"],
+            "scenario": report["scenario"],
+            "sql": report["sql"],
+        })
+        return report
+
+    def _answer_unknown(self, user_prompt: str, resolved_prompt: str) -> Dict[str, Any]:
+        """Questions outside the metric vocabulary."""
         intent = self.analyze_arabic_intent(resolved_prompt)
-
-        detected_scenario = "custom_dynamic"
-        scenario_checks = [
-            ("is_top_selling", "top_selling"),
-            ("is_low_stock", "low_stock"),
-            ("is_branch_sales", "branch_sales"),
-            ("is_profit", "profit_analysis"),
-            ("is_payment", "payment_analysis"),
-            ("is_category_sales", "category_sales"),
-            ("is_price_high", "price_extremes"),
-            ("is_price_low", "price_extremes"),
-        ]
-        for flag, name in scenario_checks:
-            if intent.get(flag):
-                detected_scenario = name
-                break
-
-        sql_query, scenario, columns, rows = "", "general", [], []
-        if self.is_standard_schema():
-            sql_query, scenario = self.rule_based_query_router(resolved_prompt)
-            columns, rows, error = self.db.execute_query(sql_query)
-            if error or not rows:
-                sql_query, scenario = self.rule_based_query_router("تقرير جرد شامل")
-                columns, rows, _ = self.db.execute_query(sql_query)
-        else:
-            llm_sql = self.generate_sql_with_llm(resolved_prompt)
-            if llm_sql:
-                q_cols, q_rows, q_err = self.db.execute_query(llm_sql)
-                if q_err or SQLBuilder.is_empty_or_zero_where_result(q_rows, llm_sql):
-                    retry_feedback = q_err or (
-                        "Query executed with 0 rows / COUNT=0 because the WHERE filter literal did not match "
-                        "the exact stored string. Use EXACT Distinct Values from schema or LIKE '%keyword%'."
-                    )
-                    retry_sql = self.retry_sql_with_llm(resolved_prompt, llm_sql, retry_feedback)
-                    if retry_sql:
-                        r_cols, r_rows, r_err = self.db.execute_query(retry_sql)
-                        if not r_err and r_rows and (
-                            not SQLBuilder.is_empty_or_zero_where_result(r_rows, retry_sql) or q_err
-                        ):
-                            llm_sql, q_cols, q_rows, q_err = retry_sql, r_cols, r_rows, r_err
-                if not q_err and q_rows:
-                    sql_query, columns, rows, scenario = llm_sql, q_cols, q_rows, detected_scenario
-
-            if not rows:
-                sql_query, scenario = self.generate_smart_sql(resolved_prompt)
-                columns, rows, _ = self.db.execute_query(sql_query)
-                if not rows:
-                    tbls = self.db.get_table_names()
-                    primary_tbl = tbls[0] if tbls else "data"
-                    q_ptbl = self.db._quote_identifier(primary_tbl) if hasattr(self.db, "_quote_identifier") else f"[{primary_tbl}]"
-                    fallback_sql = format_limit_query(f"SELECT * FROM {q_ptbl}", 25, get_sql_dialect(self.db))
-                    f_cols, f_rows, _ = self.db.execute_query(fallback_sql)
-                    if f_rows:
-                        sql_query, columns, rows, scenario = fallback_sql, f_cols, f_rows, detected_scenario
-
-        report_payload = self.formatter.format_report(
+        note = GREETING_REPLY if is_greeting(user_prompt) else self.metrics.missing_data_note(user_prompt)
+        if note:
+            return self.formatter.format_no_answer(user_prompt, note=note)
+        sql, scenario, columns, rows, source = "", "custom_dynamic", [], [], "rules"
+        fixed_report = any(intent[k] for k in ("is_low_stock", "is_category_price", "is_full_inv")) or SQLBuilder.wants_inventory(resolved_prompt)
+        if not fixed_report and self.metrics.is_off_topic(resolved_prompt):
+            return self.formatter.format_no_answer(user_prompt, note="ما فهمت شو المطلوب من بيانات المحل، فما رح أخمّن.")
+        if fixed_report:
+            sql, scenario, columns, rows = self._run_rules(resolved_prompt)
+        model_ran = False
+        if not rows:
+            sql, columns, rows, model_ran = self._run_llm(resolved_prompt)
+            scenario, source = "custom_dynamic", "model"
+        if not rows and not model_ran:
+            # No model on this machine: the nearest fixed report is still useful
+            sql, scenario, columns, rows = self._run_rules(resolved_prompt)
+            source = "rules"
+        if not rows:
+            return self.formatter.format_no_answer(user_prompt, sql, searched=model_ran and bool(sql))
+        return self.formatter.format_report(
             user_prompt=user_prompt,
             scenario=scenario,
-            sql_query=sql_query,
+            sql_query=sql,
             columns=columns,
             rows=rows,
             last_entity=self.last_entity,
+            answered_by=source,
         )
-        self.conversation_history.append({
-            "user": user_prompt,
-            "title": report_payload["title"],
-            "scenario": scenario,
-            "sql": sql_query,
-        })
-        return report_payload
 
     def generate_custom_chart(self, prompt: str) -> Dict[str, Any]:
         return self.chart_advisor.generate_custom_chart(prompt)

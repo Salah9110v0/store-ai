@@ -1,8 +1,7 @@
-import requests
+import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.ai.intent_analyzer import normalize_arabic
-from backend.ai.llm_runtime import LLMRuntime
 
 
 def build_header_map(curr: str) -> Dict[str, str]:
@@ -17,6 +16,8 @@ def build_header_map(curr: str) -> Dict[str, str]:
         "selling_price": f"سعر البيع{curr_tag}",
         "cost_price": f"سعر التكلفة{curr_tag}",
         "stock": "الكمية المتوفرة",
+        "total_stock": "إجمالي المخزون",
+        "min_reorder_level": "حد إعادة الطلب",
         "quantity": "الكمية",
         "branch": "الفرع",
         "branch_name": "اسم الفرع",
@@ -83,6 +84,15 @@ def build_header_map(curr: str) -> Dict[str, str]:
     }
 
 
+SOURCE_LABELS = {
+    "metric": "محسوب مباشرة من البيانات",
+    "rules": "تقرير جاهز من البيانات",
+    "model": "استعلام كتبه النموذج - راجعه",
+    "advice": "مبني على أرقام محلك",
+    "none": "لا يوجد جواب",
+}
+
+
 def translate_column_label(col: str, header_map: Dict[str, str]) -> str:
     """Translate SQL column or aggregate expression to clean Arabic label."""
     if col in header_map:
@@ -90,6 +100,8 @@ def translate_column_label(col: str, header_map: Dict[str, str]) -> str:
     low = str(col or "").strip().lower()
     if low in header_map:
         return header_map[low]
+    if re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", low):
+        return "القيمة"  # the model sometimes names a column in another language
     if low.startswith("count("):
         return "العدد الإجمالي"
     if low.startswith("sum("):
@@ -100,25 +112,10 @@ def translate_column_label(col: str, header_map: Dict[str, str]) -> str:
 
 
 class ReportFormatter:
-    """Formats query rows into metrics, bilingual tables, deep AI narratives, and UI display modes."""
+    """Formats query rows into metrics, bilingual tables, a factual summary, and UI display modes."""
 
-    def __init__(
-        self,
-        get_llama_fn: Optional[Callable[[], Any]] = None,
-        chat_fn: Optional[Callable[..., Any]] = None,
-        ollama_check_fn: Optional[Callable[[], bool]] = None,
-        history_fn: Optional[Callable[[], List[Dict[str, Any]]]] = None,
-        currency_fn: Optional[Callable[[], str]] = None,
-        ollama_url: str = "http://localhost:11434",
-        model_name: str = "qwen2.5:3b",
-    ):
-        self._get_llama_fn = get_llama_fn or (lambda: None)
-        self._chat_fn = chat_fn or (lambda llama, **kw: llama.create_chat_completion(**kw))
-        self._ollama_check_fn = ollama_check_fn or (lambda: False)
-        self._history_fn = history_fn or (lambda: [])
+    def __init__(self, currency_fn: Optional[Callable[[], str]] = None):
         self._currency_fn = currency_fn or (lambda: "")
-        self.ollama_url = ollama_url
-        self.model_name = model_name
 
     @staticmethod
     def _extract_direct_summary(deep_analysis: str, fallback: str) -> str:
@@ -157,72 +154,22 @@ class ReportFormatter:
     def generate_smart_suggestions(
         self, scenario: str, prompt: str, summary_stats: Dict[str, Any], sample_items: List[Dict[str, Any]]
     ) -> List[str]:
-        """Generate fallback scenario-aware follow-up suggestions."""
-        suggestions: List[str] = []
-        if scenario == "category_analysis":
-            suggestions = [
-                "ما هي الأصناف الأكثر تحقيقاً للأرباح ضمن هذه الأقسام؟",
-                "كشف النواقص والقطع التي قاربت على النفاد في كل قسم",
-                "مقارنة مبيعات وإيرادات الأقسام خلال الفترة الماضية",
-            ]
-        elif scenario == "payment_analysis":
-            suggestions = [
-                "ما هو الفرع الأكثر استخداماً للدفع الإلكتروني بالبطاقات؟",
-                "مقارنة متوسط قيمة الفاتورة بين الدفع النقدي والبطاقة",
-                "عرض تفاصيل أعلى الفواتير المسجلة لهذا اليوم",
-            ]
-        elif scenario == "category_sales":
-            top_dept = (sample_items[0].get("القسم") or sample_items[0].get("التصنيف")) if sample_items else "القسم المتصدر"
-            suggestions = [
-                f"ما هي الأصناف الأكثر مبيعاً في قسم {top_dept}؟",
-                "تحليل متوسط أسعار المنتجات بحسب الأقسام والتصنيفات",
-                "هل يحتاج أي قسم إلى توريد بضائع إضافية لتلبية الطلب الفوري؟",
-            ]
-        elif scenario == "top_selling":
-            top_name = (sample_items[0].get("product_name") or sample_items[0].get("اسم_الموديل") or "الصنف الأول") if sample_items else "الأصناف الأكثر طلباً"
-            suggestions = [
-                f"ما هو الرصيد المتبقي لـ {top_name} في المستودعات؟",
-                "مقارنة مبيعات الأصناف الأكثر طلباً بين الفروع",
-                "ما هو إجمالي الأرباح الصافية لهذه المنتجات الأكثر مبيعاً؟",
-            ]
-        elif scenario == "low_stock":
-            low_name = (sample_items[0].get("product_name") or sample_items[0].get("اسم_الموديل") or sample_items[0].get("item_name")) if sample_items else "الأصناف الحرجة"
-            suggestions = [
-                "إعداد كشف طلبية توريد عاجلة للأصناف التي بلغت حد النفاذ",
-                f"فحص معدل سرعة بيع {low_name} خلال آخر 30 يوماً",
-                "هل تتوفر كميات بديلة لنفس الصنف في الفروع الأخرى؟",
-            ]
-        elif scenario == "price_extremes":
-            suggestions = [
-                "ما هو رصيد المخزون المتوفر للأصناف الأعلى سعراً؟",
-                "عرض تقرير بالأصناف الأكثر مبيعاً وطلباً",
-                "تحليل هوامش الربح للأصناف المعروضة",
-            ]
-        elif scenario == "profit_analysis":
-            suggestions = [
-                "كم يبلغ إجمالي الكميات المتوفرة من هذه الأصناف ذات الربحية العالية؟",
-                "ما هو معدل سرعة بيع الأصناف الأعلى ربحاً؟",
-                "إعداد خطة ترويجية لتنشيط مبيعات الأصناف ذات هامش الربح المرتفع",
-            ]
-        elif scenario in ("date_sales_items", "date_sales_summary"):
-            suggestions = [
-                "مقارنة إيرادات هذا التاريخ مع نفس اليوم من الأسبوع الماضي",
-                "ما هي الأصناف الأكثر طلباً ومساهمة في مبيعات هذا اليوم؟",
-                "عرض تفاصيل الفواتير بحسب طريقة الدفع (نقداً أم بطاقة)",
-            ]
-        elif scenario == "branch_sales":
-            suggestions = [
-                "مقارنة رصيد المخزون بين الفروع الرئيسية",
-                "ما هي الأصناف الأكثر طلباً في الفرع المتصدر؟",
-                "هل يحتاج أي فرع لمناقلة بضائع عاجلة من الفروع ذات المخزون المرتفع؟",
-            ]
-        else:
-            suggestions = [
-                "تحليل متوسط أسعار المنتجات بحسب الأقسام والتصنيفات",
-                "عرض قائمة الأصناف الأكثر مبيعاً وتحقيقاً للأرباح",
-                "كشف الأصناف التي قاربت على النفاد وتحتاج إعادة توريد",
-            ]
-        return suggestions[:3]
+        """Follow-up questions the metric engine is known to answer."""
+        by_scenario = {
+            "branch_sales": ["قارن مبيعات هالشهر مع الشهر الماضي", "ليش نزلت المبيعات؟", "شو أكثر صنف مبيعاً؟"],
+            "category_sales": ["شو أكثر صنف مبيعاً؟", "كم عدد الأصناف بكل قسم؟", "مبيعات كل فرع"],
+            "top_selling": ["أقل صنف مبيعاً", "شو الأصناف اللي ما انباعت آخر 30 يوم؟", "كشف النواقص"],
+            "payment_analysis": ["كم متوسط قيمة الفاتورة؟", "مبيعات كل فرع", "مبيعات كل شهر"],
+            "low_stock": ["شو أكثر صنف مبيعاً آخر 30 يوم؟", "شو الأصناف اللي ما انباعت آخر 30 يوم؟", "قيمة المخزون"],
+            "price_extremes": ["شو أكثر صنف مبيعاً؟", "كم عدد الأصناف بكل قسم؟", "كشف النواقص"],
+            "profit_analysis": ["كم ربحنا الشهر الماضي؟", "ارباح كل فرع", "شو أكثر صنف مبيعاً؟"],
+            "date_sales_summary": ["شو أكثر يوم بعنا فيه؟", "قارن مبيعات هالشهر مع الشهر الماضي", "مبيعات كل فرع"],
+            "product_inventory": ["كشف النواقص", "شو أكثر صنف مبيعاً؟", "شو الأصناف اللي ما انباعت آخر 30 يوم؟"],
+        }
+        default = ["كم مبيعات آخر 7 أيام؟", "مبيعات كل فرع", "شو أكثر صنف مبيعاً؟", "كشف النواقص"]
+        asked = normalize_arabic(prompt).strip("؟? ")
+        picked = [q for q in by_scenario.get(scenario, default) + default if normalize_arabic(q).strip("؟? ") != asked]
+        return list(dict.fromkeys(picked))[:3]
 
     def generate_ai_deep_analysis(
         self,
@@ -232,149 +179,44 @@ class ReportFormatter:
         sample_items: List[Dict[str, Any]],
         currency_symbol: Optional[str] = None,
     ) -> Tuple[str, List[str]]:
-        """Synthesize executive Arabic narrative via GGUF/Ollama or deterministic template."""
-        curr = self._currency_fn() if currency_symbol is None else currency_symbol
-        items_summary: List[str] = []
-        for it in sample_items[:10]:
-            name = (
-                it.get("product") or it.get("item_name") or it.get("product_name")
-                or it.get("اسم_الموديل") or it.get("اسم_القطعة") or it.get("الصنف")
-                or it.get("اسم المنتج") or it.get("القسم") or it.get("التصنيف")
-                or it.get("طريقة_الدفع") or it.get("الفرع") or it.get("name") or "بند"
-            )
-            stock = (
-                it.get("qty") or it.get("quantity") or it.get("stock") or it.get("total_stock")
-                or it.get("الكمية") or it.get("الكمية_المتوفرة") or it.get("اجمالي_المخزون")
-                or it.get("إجمالي_المخزون") or ""
-            )
-            price = (
-                it.get("price") or it.get("selling_price") or it.get("سعر_البيع")
-                or it.get("سعر_الوحدة") or it.get("إجمالي_المبلغ") or it.get("اجمالي_المبيعات")
-                or it.get("متوسط_السعر") or ""
-            )
-            part = f"{name}"
-            if stock != "":
-                part += f" (الكمية/الرصيد: {stock}"
-            if price != "":
-                part += f" - القيمة/السعر: {f'{price} {curr}'.strip()}"
-            if stock != "":
-                part += ")"
-            if part == "بند":
-                kv_pairs = [
-                    f"{translate_column_label(k, build_header_map(curr))}: {v}"
-                    for k, v in it.items()
-                    if v not in (None, "")
-                ]
-                if kv_pairs:
-                    part = " | ".join(kv_pairs[:5])
-            items_summary.append(part)
+        """Describe the result from its own numbers.
 
-        items_text = " • ".join(items_summary) if items_summary else "كافة الأصناف والبيانات المسترجعة"
+        The local 3B model is not asked to write this text: in testing it contradicted the table next to it.
+        """
+        curr = self._currency_fn() if currency_symbol is None else currency_symbol
+        final_suggestions = self.generate_smart_suggestions(scenario, prompt, summary_stats, sample_items)
         tot_qty = summary_stats.get("إجمالي الكمية", summary_stats.get("إجمالي المبيعات", summary_stats.get("إجمالي رصيد المخزون", "غير محدد")))
         rec_count = summary_stats.get("عدد السجلات", summary_stats.get("الأقسام والتصنيفات", f"{len(sample_items)} بنود"))
+        header_map = build_header_map(curr)
 
-        history = self._history_fn()
-        history_lines = []
-        for item in history[-2:]:
-            history_lines.append(f"- سؤال سابق: {item.get('user', '')}")
-        history_ctx = ("\n".join(history_lines) + "\n") if history_lines else ""
+        def describe(item: Dict[str, Any], limit: int = 3) -> str:
+            pairs = [(translate_column_label(k, header_map), v) for k, v in item.items() if v not in (None, "")]
+            return "، ".join(f"{label}: {f'{v:,.2f}' if isinstance(v, float) else v}" for label, v in pairs[:limit])
 
-        stats_str = "\n".join(f"- {it}" for it in items_summary)
-        local_prompt = f"""أنت المستشار الاستراتيجي والمدير التنفيذي لتحليل البيانات والمتاجر.
-{history_ctx}سؤال المدير العام: "{prompt}"
-بيانات مركز العمليات:
-- ملخص السجلات: {rec_count}
-- إجمالي القيمة/الكمية: {tot_qty}
-الأصناف والبنود المسجلة:
-{stats_str}
-
-تعليمات إلزامية صارمة:
-1. أجب باللغة العربية الفصحى حصراً وبشكل قطعي، ويُمنع منعاً باتاً كتابة أي كلمة أو حرف باللغة الإنجليزية.
-2. لا تستخدم إطلاقاً رموز النجوم المزدوجة (**) أو أي علامات ماركداون داخل النص، اكتب نصاً عادياً وسلساً.
-3. قدّم أولاً تحليلاً موجزاً ودقيقاً بالأرقام مع توصية إدارية وتشغيلية واحدة واضحة.
-4. اقترح في النهاية 3 أسئلة استراتيجية ذكية مرتبطة بهذه النتائج لمساعدة المدير، كل سؤال في سطر مستقل يبدأ بـ: [سؤال]"""
-
-        raw_ai_text = ""
-        llama_questions: List[str] = []
-        llama = self._get_llama_fn()
-        if llama:
-            try:
-                res = self._chat_fn(
-                    llama,
-                    messages=[
-                        {"role": "system", "content": "أنت مستشار استراتيجي ومدير تنفيذي، تجيب بالعربية الفصحى حصراً دون نجوم أو إنجليزية."},
-                        {"role": "user", "content": local_prompt},
-                    ],
-                    max_tokens=400,
-                    temperature=0.2,
-                )
-                text = res.get("choices", [{}])[0].get("message", {}).get("content", "").strip()
-                cleaned_rep, q_list = LLMRuntime.clean_ai_output(text)
-                if len(cleaned_rep) > 40:
-                    raw_ai_text, llama_questions = cleaned_rep, q_list
-            except Exception as e:
-                print(f"[StoreAI] In-process Llama-CPP generation note: {e}")
-        elif self._ollama_check_fn():
-            try:
-                res = requests.post(
-                    f"{self.ollama_url}/api/generate",
-                    json={"model": self.model_name, "prompt": local_prompt, "stream": False, "options": {"temperature": 0.2, "num_predict": 400}},
-                    timeout=12,
-                )
-                if res.status_code == 200:
-                    text = res.json().get("response", "").strip()
-                    cleaned_rep, q_list = LLMRuntime.clean_ai_output(text)
-                    if len(cleaned_rep) > 40:
-                        raw_ai_text, llama_questions = cleaned_rep, q_list
-            except Exception as e:
-                print(f"[StoreAI] Ollama local analysis note: {e}")
-
-        final_suggestions = list(llama_questions)
-        if len(final_suggestions) < 3:
-            for s in self.generate_smart_suggestions(scenario, prompt, summary_stats, sample_items):
-                if s not in final_suggestions and len(final_suggestions) < 3:
-                    final_suggestions.append(s)
-
-        if raw_ai_text:
-            return raw_ai_text, final_suggestions
+        items_text = "\n".join(f"• {describe(it)}" for it in sample_items[:5])
 
         templates = {
             "category_analysis": (
-                f"📊 تقرير مركز البيانات لتحليل الأقسام والتصنيفات ومتوسط الأسعار:\n"
                 f"أظهرت قراءة قاعدة البيانات تغطية {rec_count} بإجمالي رصيد مخزون يبلغ {summary_stats.get('إجمالي رصيد المخزون', tot_qty)}، وبمتوسط سعري يبلغ {summary_stats.get('متوسط سعر الصنف العام', '')}.\n"
-                f"وتضمنت أبرز الأقسام والتصنيفات المحللة:\n{items_text}.\n\n"
-                f"💡 التوصية التشغيلية والإدارية:\nنوصي الإدارة العامة بالحفاظ على التوازن السعري بين الأقسام والتوسع في التشكيلات ذات الطلب المرتفع لضمان رفع معدل دوران المخزون."
+                f"وتضمنت أبرز الأقسام والتصنيفات المحللة:\n{items_text}."
             ),
             "payment_analysis": (
-                f"📊 تقرير مركز البيانات لتحليل طرق الدفع والتحصيل المالي:\n"
-                f"سجلت حركة المبيعات إيرادات إجمالية بلغت {summary_stats.get('إجمالي المبيعات المحصلة', tot_qty)} عبر {summary_stats.get('عدد العمليات', '')}، وتصدرت طريقة الدفع ({summary_stats.get('طريقة الدفع الأكثر استخداماً', '')}) كأعلى وسيلة تحصيل معتمدة من الزبائن.\n\n"
-                f"💡 التوصية التشغيلية والمالية:\nتعزيز قنوات الدفع الإلكتروني وتحديث أجهزة نقاط البيع (POS) لتقليل وقت انتظار الزبائن ورفع كفاءة التدقيق المحاسبي."
+                f"سجلت حركة المبيعات إيرادات إجمالية بلغت {summary_stats.get('إجمالي المبيعات المحصلة', tot_qty)} عبر {summary_stats.get('عدد العمليات', '')}، وتصدرت طريقة الدفع ({summary_stats.get('طريقة الدفع الأكثر استخداماً', '')}) كأعلى وسيلة تحصيل معتمدة من الزبائن."
             ),
             "category_sales": (
-                f"📊 تقرير مركز العمليات لمبيعات وأرباح الأقسام:\n"
-                f"حققت أقسام المتجر إيرادات بيعية بلغت {summary_stats.get('إجمالي مبيعات الأقسام', tot_qty)} بإجمالي {summary_stats.get('إجمالي القطع المباعة', '')} مباعة، وتصدر {summary_stats.get('القسم الأكثر مبيعاً وإيراداً', '')} أعلى الأقسام مساهمة في الدخل.\n\n"
-                f"💡 التوصية الإدارية والتسويقية:\nتخصيص مساحات عرض أكبر للأقسام الأكثر جذباً للزبائن وإطلاق عروض مشتركة مع الأقسام الأقل نشاطاً لتنشيط حركة البيع."
+                f"حققت أقسام المتجر إيرادات بيعية بلغت {summary_stats.get('إجمالي مبيعات الأقسام', tot_qty)} بإجمالي {summary_stats.get('إجمالي القطع المباعة', '')} مباعة، وتصدر {summary_stats.get('القسم الأكثر مبيعاً وإيراداً', '')} أعلى الأقسام مساهمة في الدخل."
             ),
             "price_extremes": (
-                f"📊 تقرير مركز البيانات لقائمة الأسعار والترتيب السلعي:\n"
-                f"تستعرض القائمة {summary_stats.get('عدد الأصناف المعروضة', f'{len(sample_items)} أصناف')} مرتبة وفق القيمة السعرية، حيث تصدر صنف ({summary_stats.get('الصنف الأبرز', '')}) القائمة بسعر {summary_stats.get('سعر الصنف الأول', '')}.\n\n"
-                f"💡 التوصية التشغيلية:\nمتابعة مستويات الأمان للأصناف مرتفعة القيمة، ومراقبة الأسعار التنافسية في السوق لضمان حماية الحصة السوقية."
+                f"تستعرض القائمة {summary_stats.get('عدد الأصناف المعروضة', f'{len(sample_items)} أصناف')} مرتبة وفق القيمة السعرية، حيث تصدر صنف ({summary_stats.get('الصنف الأبرز', '')}) القائمة بسعر {summary_stats.get('سعر الصنف الأول', '')}."
             ),
             "profit_analysis": (
-                f"📊 تقرير مركز البيانات لهوامش الربحية والأداء المالي للأصناف:\n"
-                f"أظهرت قراءة تكاليف وأسعار المنتجات تصدر صنف ({summary_stats.get('الصنف الأعلى هامش ربح', '')}) بأعلى هامش ربحي بلغ {summary_stats.get('أعلى هامش ربح محقق', '')}، مع متوسط هامش ربح بلغ {summary_stats.get('متوسط هامش الربح للقائمة', '')}.\n\n"
-                f"💡 التوصية التشغيلية:\nالتركيز على تنشيط مبيعات الأصناف ذات هامش الربح المرتفع عبر الحملات الترويجية المباشرة لتعظيم صافي الأرباح التشغيلية."
+                f"أظهرت قراءة تكاليف وأسعار المنتجات تصدر صنف ({summary_stats.get('الصنف الأعلى هامش ربح', '')}) بأعلى هامش ربحي بلغ {summary_stats.get('أعلى هامش ربح محقق', '')}، مع متوسط هامش ربح بلغ {summary_stats.get('متوسط هامش الربح للقائمة', '')}."
             ),
             "low_stock": (
-                f"⚠️ كشف التنبيهات المبكرة للنواقص والأصناف التي قاربت على النفاد:\n"
-                f"سجل مركز العمليات وجود {rec_count} صنفاً وصلت أو تجاوزت حد الأمان الأدنى للمخزون وتحتاج إلى إعادة توريد فورية.\n"
-                f"وتضمنت أبرز البنود الحرجة:\n{items_text}.\n\n"
-                f"💡 التوصية اللوجستية:\nإصدار أوامر شراء فورية للموردين أو إجراء مناقلات بضائع عاجلة بين الفروع لضمان عدم توقف عمليات البيع."
+                f"{len(sample_items):,} بند وصل حد إعادة الطلب أو نزل تحته. الأقل كمية:\n{items_text}"
             ),
             "branch_sales": (
-                f"📊 تقرير الأداء المالي والمبيعات لكافة الفروع:\n"
-                f"سجلت فروع المتجر إجمالي إيرادات بلغت {summary_stats.get('إجمالي المبيعات', '')} عبر {summary_stats.get('إجمالي الفواتير', '')}، وتصدر {summary_stats.get('أعلى فرع إيراداً', '')} قائمة الفروع الأعلى أداءً.\n\n"
-                f"💡 التوصية التشغيلية:\nالاستمرار في تحفيز الفروع الناشطة ومراجعة سياسات التسعير والعروض الترويجية في الفروع الأقل رصيداً لرفع الكفاءة التشغيلية."
+                f"سجلت فروع المتجر إجمالي إيرادات بلغت {summary_stats.get('إجمالي المبيعات', '')} عبر {summary_stats.get('إجمالي الفواتير', '')}، وتصدر {summary_stats.get('أعلى فرع إيراداً', '')} قائمة الفروع الأعلى أداءً."
             ),
         }
         if scenario == "top_selling":
@@ -386,19 +228,16 @@ class ReportFormatter:
             rep = (
                 f"📊 تقرير الصدارة وحركة مبيعات المنتجات الأكثر طلباً في المتجر:\n"
                 f"أظهرت قراءة مركز البيانات تصدر صنف ({top_name}) كأكثر المنتجات مبيعاً وإقبالاً من قبل الزبائن، حيث تم بيع {top_qty} قطعة محققاً إيرادات إجمالية بلغت {rev_phrase}.\n\n"
-                f"وتضمنت قائمة الأصناف الأكثر مبيعاً وطلباً أيضاً:\n{items_text}.\n\n"
-                f"💡 التوصية التشغيلية والتسويقية:\n"
-                f"1. تعزيز مستويات الأمان والمخزون الاحتياطي لهذه الموديلات الأكثر طلباً لتفادي أي نفاد مفاجئ يؤثر على الإيرادات.\n"
-                f"2. الاستفادة من شعبية هذه المنتجات عبر عمل حزم تسويقية مع الأصناف الأقل حركة لرفع معدل دوران رأس المال."
+                f"وتضمنت قائمة الأصناف الأكثر مبيعاً وطلباً أيضاً:\n{items_text}."
             )
             return rep, final_suggestions
 
-        default_rep = (
-            f"📊 تقييم مركز البيانات للمخزون والتوفر:\n"
-            f"أظهرت قراءة قاعدة البيانات توفر {rec_count} برصيد إجمالي يبلغ {tot_qty}.\n"
-            f"وتتضمن تفاصيل القطع والأصناف المسترجعة بدقة:\n{items_text}.\n\n"
-            f"💡 التوصية التشغيلية والإدارية:\nنوصي الإدارة العامة بالاستفادة من جاهزية المخزون وتنسيق الأرصدة بين الفروع لتلبية طلبات الزبائن الفورية، مع مواصلة الجرد الدوري لضمان سرعة دوران رأس المال واستقرار سلاسل الإمداد."
-        )
+        if scenario in ("full_inventory", "product_inventory"):
+            default_rep = f"عدد الأصناف: {len(sample_items):,}، وإجمالي الكمية: {tot_qty}. أعلى الأصناف في القائمة:\n{items_text}"
+        elif len(sample_items) == 1:
+            default_rep = f"النتيجة: {describe(sample_items[0], 6)}."
+        else:
+            default_rep = f"عدد النتائج: {len(sample_items):,}. أولها:\n{items_text}"
         return templates.get(scenario, default_rep), final_suggestions
 
     def format_report(
@@ -409,6 +248,7 @@ class ReportFormatter:
         columns: List[str],
         rows: List[Dict[str, Any]],
         last_entity: Dict[str, Optional[str]],
+        answered_by: str = "rules",
     ) -> Dict[str, Any]:
         """Format final UI payload: KPI cards, formatted tables, deep narrative, and adaptive layout."""
         curr = self._currency_fn()
@@ -553,15 +393,13 @@ class ReportFormatter:
                 col2_vals = [float(r.get(col2, 0) or 0) for r in rows if r.get(col2) is not None]
                 if col2_vals:
                     metrics.append({"label": f"أعلى {col2.replace('_', ' ')}", "value": f"{max(col2_vals):,.2f}", "color": "#ED8936"})
-            if len(metrics) < 4:
-                metrics.append({"label": "دقة مطابقة الاستعلام", "value": "100% متطابق", "color": "#9F7AEA"})
             summary_stats = {"عدد السجلات": f"{total_records} نتيجة", "نطاق التحليل": "استعلام تحليلي مباشر من مركز البيانات"}
             table_headers = [header_map.get(c, header_map.get(c.lower(), c.replace("_", " "))) for c in columns]
             table_rows = self._format_table_rows(rows, columns, format_int=True)
         else:
-            qty_col = next((c for c in columns if any(k in c.lower() for k in ["stock", "quantity", "qty", "كمية", "مخزون", "الرصيد", "الكمية_المتوفرة"])), None)
+            qty_col = "total_stock" if "total_stock" in columns else next((c for c in columns if any(k in c.lower() for k in ["stock", "quantity", "qty", "كمية", "مخزون", "الرصيد", "الكمية_المتوفرة"])), None)
             price_col = (
-                next((c for c in columns if any(k in c.lower() for k in ["إجمالي", "total", "net", "amount", "مبلغ", "subtotal"])), None)
+                next((c for c in columns if c != "total_stock" and any(k in c.lower() for k in ["إجمالي", "total", "net", "amount", "مبلغ", "subtotal"])), None)
                 or next((c for c in columns if any(k in c.lower() for k in ["selling_price", "price", "سعر_البيع", "سعر", "cost"])), None)
             )
             branch_col = next((c for c in columns if any(k in c.lower() for k in ["branch", "city", "location", "store", "فرع", "مدينة", "الفرع"])), None)
@@ -581,11 +419,9 @@ class ReportFormatter:
         deep_res = self.generate_ai_deep_analysis(user_prompt, scenario, summary_stats, rows, currency_symbol=curr)
         deep_analysis, suggested_questions = deep_res if isinstance(deep_res, tuple) else (deep_res, [])
 
-        recommendations = [
-            "مراجعة دورية للأرصدة المسترجعة لتفادي نفاد المنتجات سريعة الحركة.",
-            "متابعة الأسعار التنافسية للقطع في السوق وتحديث العروض الترويجية.",
-            "مزامنة أحدث البيانات دورياً لضمان دقة اتخاذ القرار الإداري.",
-        ]
+        recommendations = []
+        if answered_by == "model":
+            recommendations.append("هذا الجواب كتب استعلامه نموذج الذكاء الاصطناعي، وقد يخطئ في فهم السؤال. راجع الاستعلام أو الرقم قبل الاعتماد عليه.")
 
         p_entity = last_entity.get("product")
         p_display = p_entity if (p_entity and p_entity != "None") else "المنتجات المحددة"
@@ -606,14 +442,12 @@ class ReportFormatter:
         title = title_map.get(scenario, "تقرير استعلام مباشر من مركز البيانات")
 
         norm_prompt = normalize_arabic(user_prompt)
-        format_type, direct_kpi, comparison_info, advisory_info = "full_report", None, None, None
+        format_type, direct_kpi, comparison_info = "full_report", None, None
         is_singular = any(w in norm_prompt for w in [
-            "شو اخر", "شو احدث", "شو اجدد", "ما هي اخر", "ماهي اخر", "شو اعلى", "شو اغلى", "شو ارخص",
-            "مين افضل", "كم مبيعات", "كم اجمالي", "كم عدد", "كم سعر", "هل متوفر", "متى نزل", "اخر لعبه", "اخر صنف",
+            "شو اخر", "شو احدث", "شو اجدد", "ما هي اخر", "ماهي اخر", "شو اعلي", "شو اغلي", "شو ارخص",
+            "مين افضل", "كم مبيعات", "كم اجمالي", "كم عدد", "كم سعر", "هل متوفر", "متي نزل", "اخر لعبه", "اخر صنف",
         ]) or (len(rows) == 1 and scenario != "branch_sales")
         is_comparison = any(w in norm_prompt for w in ["قارن", "مقارنه", "مقارنتها", "الفرق بين", "مقابل", "ولا"])
-        is_advisory = any(w in norm_prompt for w in ["نصيحة", "تنصحني", "خطة", "استراتيجية", "شو اعمل", "شو اسوي", "كيف ازيد", "حل مشكلة", "كيف انشط"])
-
         if is_singular and rows:
             format_type = "direct_kpi"
             first_r = rows[0]
@@ -628,7 +462,7 @@ class ReportFormatter:
             direct_kpi = {
                 "main_value": str(first_r.get(main_col, "غير محدد")),
                 "main_label": translate_column_label(main_col, header_map),
-                "badge_text": "النتيجة المباشرة المعتمدة",
+                "badge_text": "جواب من النموذج - راجعه" if answered_by == "model" else "النتيجة المباشرة",
                 "meta_items": meta_items[:4],
                 "summary": self._extract_direct_summary(
                     deep_analysis,
@@ -646,16 +480,6 @@ class ReportFormatter:
                 details = [{"label": header_map.get(c, c), "value": str(r.get(c, "-"))} for c in columns if c not in (name_c, metric_c)][:2]
                 entities.append({"name": str(r.get(name_c, "")), "value": e_val_str, "metric_label": header_map.get(metric_c, metric_c), "details": details})
             comparison_info = {"entities": entities, "verdict": self._extract_direct_summary(deep_analysis, "مقارنة تحليلية لأداء الكيانات المحددة.")}
-        elif is_advisory:
-            format_type = "advisory"
-            advisory_info = {
-                "summary": self._extract_direct_summary(deep_analysis, "استشارة إدارية مبنية على قراءة البيانات الفعلية."),
-                "actions": [
-                    {"type": "action", "title": "⚡ إجراء فوري", "text": recommendations[0]},
-                    {"type": "tip", "title": "💡 فرصة نمو", "text": recommendations[1]},
-                    {"type": "warning", "title": "⚠️ تنبيه رقابي", "text": recommendations[2]},
-                ],
-            }
         elif len(rows) > 3 or any(w in norm_prompt for w in ["كشف", "قائمة", "قائمه", "جدول", "جرد", "اصناف", "العاب", "منتجات", "فواتير", "توب"]):
             format_type = "table_list"
 
@@ -666,7 +490,9 @@ class ReportFormatter:
             "format_type": format_type,
             "direct_kpi": direct_kpi,
             "comparison_info": comparison_info,
-            "advisory_info": advisory_info,
+            "advisory_info": None,
+            "answered_by": answered_by,
+            "source_label": SOURCE_LABELS.get(answered_by, ""),
             "metrics": metrics,
             "table_headers": table_headers,
             "table_rows": table_rows,
@@ -678,3 +504,79 @@ class ReportFormatter:
             "row_count": len(rows),
             "data": rows,
         }
+
+    @staticmethod
+    def _payload(**fields: Any) -> Dict[str, Any]:
+        """Report skeleton shared by the non-tabular answers."""
+        base: Dict[str, Any] = {
+            "title": "", "prompt": "", "scenario": "custom_dynamic", "format_type": "full_report", "direct_kpi": None,
+            "comparison_info": None, "advisory_info": None, "answered_by": "", "metrics": [], "table_headers": [],
+            "table_rows": [], "deep_analysis": "", "suggested_questions": [], "recommendations": [], "sql_query": "",
+            "row_count": 0, "data": [],
+        }
+        base.update(fields)
+        base["sql"] = base["sql_query"]
+        base["source_label"] = SOURCE_LABELS.get(base["answered_by"], "")
+        return base
+
+    def format_metric_report(self, user_prompt: str, answer: Dict[str, Any], currency: str = "") -> Dict[str, Any]:
+        """Show a computed answer: one number, two periods side by side, or a table."""
+        rows, cols, spec = answer["rows"], answer["columns"], answer["spec"]
+        curr_tag = f" ({currency})" if currency else ""
+        show = lambda v, kind: "-" if v is None else f"{v:,.2f}" if kind == "money" else f"{v:,}" if kind == "count" else str(v)  # noqa: E731
+        head = lambda label, kind: f"{label}{curr_tag}" if kind == "money" else label  # noqa: E731
+        summary, scenario = answer["summary"], answer["scenario"]
+        report = self._payload(
+            title=answer["title"], prompt=user_prompt, scenario=scenario, answered_by="metric", sql_query=answer["sql"],
+            deep_analysis=summary, metrics=answer["cards"], row_count=len(rows), data=rows,
+            suggested_questions=self.generate_smart_suggestions(scenario, user_prompt, {}, rows),
+        )
+        if not rows:
+            return report
+        report["table_headers"] = [head(label, kind) for _, label, kind in cols]
+        report["table_rows"] = [[show(r[a], kind) for a, _, kind in cols] for r in rows]
+
+        if len(rows) == 1:
+            first = rows[0]
+            main = next((c for c in cols if c[0] == answer["main"]), None) or next((c for c in cols if c[2] == "money"), cols[-1])
+            report["format_type"] = "direct_kpi"
+            report["direct_kpi"] = {
+                "main_value": show(first[main[0]], main[2]),
+                "main_label": head(main[1], main[2]),
+                "badge_text": "النتيجة المباشرة",
+                "meta_items": [{"label": head(label, kind), "value": show(first[a], kind)} for a, label, kind in cols if a != main[0]][:4],
+                "summary": summary,
+            }
+        elif len(spec["periods"]) == 2 and not spec["dim"]:
+            main = next(c for c in cols if c[0] == answer["main"])
+            report["format_type"] = "comparison"
+            report["comparison_info"] = {
+                "entities": [{
+                    "name": p["label"], "value": show(r[main[0]], main[2]), "metric_label": head(main[1], main[2]),
+                    "details": [{"label": head(label, kind), "value": show(r[a], kind)} for a, label, kind in cols[1:] if a != main[0]][:2],
+                } for p, r in zip(spec["periods"], rows)],
+                "verdict": summary,
+            }
+        else:
+            report["format_type"] = "table_list"
+        return report
+
+    def format_advice_report(self, user_prompt: str, advice: Dict[str, Any]) -> Dict[str, Any]:
+        return self._payload(
+            title="نصائح مبنية على أرقام المحل", prompt=user_prompt, scenario="advisory", format_type="advisory",
+            answered_by="advice", sql_query=advice["sql"], deep_analysis=advice["summary"],
+            advisory_info={"summary": advice["summary"], "actions": advice["actions"]}, row_count=len(advice["actions"]),
+            suggested_questions=["ليش نزلت المبيعات؟", "كشف النواقص", "شو الأصناف اللي ما انباعت آخر 30 يوم؟"],
+        )
+
+    def format_no_answer(self, user_prompt: str, sql: str = "", searched: bool = False, note: str = "") -> Dict[str, Any]:
+        """Say so when the question could not be answered, instead of showing unrelated data."""
+        reason = note or (
+            "بحثت في البيانات وما لقيت سجلات تطابق سؤالك. تأكد من اسم الفرع أو الصنف أو التاريخ."
+            if searched else "ما قدرت أفهم السؤال بشكل كافٍ لأعطيك رقماً موثوقاً، فما رح أخمّن."
+        )
+        return self._payload(
+            title="ما قدرت أجاوب على هذا السؤال", prompt=user_prompt, scenario="no_answer", answered_by="none",
+            sql_query=sql, deep_analysis=f"{reason}\n\nجرّب صيغة مثل: كم مبيعات فرع العقبة آخر 7 أيام؟ أو: شو أكثر صنف مبيعاً شهر 5؟",
+            suggested_questions=["كم مبيعات آخر 7 أيام؟", "مبيعات كل فرع", "شو أكثر صنف مبيعاً؟", "كشف النواقص"],
+        )

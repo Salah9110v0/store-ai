@@ -919,7 +919,7 @@
       <div class="report-header">
         <div class="report-title-box">
           <span class="report-title">${escapeHtml(report.title || 'تقرير استعلام مباشر')}</span>
-          <span class="report-badge">مركز البيانات المعتمد</span>
+          <span class="report-badge">${escapeHtml(report.source_label || 'من بياناتك')}</span>
         </div>
         <button type="button" class="btn-export-pdf" title="تصدير التقرير بصيغة PDF عربية احترافية">
           📄 تصدير PDF
@@ -934,7 +934,7 @@
         <div class="card-direct-answer">
           <div class="direct-answer-header">
             <span class="direct-kpi-badge">✨ ${escapeHtml(dk.badge_text || 'النتيجة المباشرة')}</span>
-            <span style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(report.scenario || 'استعلام مباشر')}</span>
+            <span style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(report.source_label || 'استعلام مباشر')}</span>
           </div>
           <div class="direct-main-box">
             <div class="direct-kpi-val">${escapeHtml(dk.main_value)}</div>
@@ -964,7 +964,7 @@
         <div class="card-comparison">
           <div class="direct-answer-header">
             <span class="direct-kpi-badge" style="color: #a7f3d0; border-color: rgba(52,211,153,0.35); background: rgba(52,211,153,0.15);">⚖️ مقارنة أداء مباشرة</span>
-            <span style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(report.scenario || 'مقارنة')}</span>
+            <span style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(report.source_label || 'مقارنة')}</span>
           </div>
           <div class="comparison-grid">
       `;
@@ -1033,7 +1033,7 @@
         html += `
           <div class="report-analysis-box">
             <div class="analysis-header">
-              💡 التحليل الاستراتيجي وتوصيات دعم القرار
+              💡 الخلاصة
             </div>
             <div class="analysis-text">${escapeHtml(report.deep_analysis)}</div>
           </div>
@@ -1043,7 +1043,7 @@
       if (report.recommendations && report.recommendations.length > 0) {
         html += `
           <div class="report-recommendations">
-            <div class="rec-title">⚡ توصيات المدير التنفيذي:</div>
+            <div class="rec-title">⚡ ملاحظات:</div>
             <ul class="rec-list">
         `;
         report.recommendations.forEach(r => {
@@ -1105,7 +1105,7 @@
       html += `
         <div class="report-suggested-questions">
           <div class="suggested-q-title">
-            ✨ أسئلة مقترحة من الذكاء الاصطناعي لمواصلة التحليل (انقر للسؤال فوراً):
+            ✨ أسئلة تكمّل هذا الجواب (انقر للسؤال فوراً):
           </div>
           <div class="suggested-q-chips">
       `;
@@ -1381,7 +1381,7 @@
       data: {
         labels: trend.labels || [],
         datasets: [{
-          label: 'إجمالي المبيعات (د.أ)',
+          label: `المبيعات (${currentCurrencySymbol || ''})`,
           data: trend.data || [],
           borderColor: '#0A84FF',
           backgroundColor: 'rgba(10, 132, 255, 0.15)',
@@ -1458,7 +1458,7 @@
         labels: cats.labels || [],
         datasets: [{
           data: cats.data || [],
-          backgroundColor: ['#0A84FF', '#30D158', '#FF9F0A', '#BF5AF2', '#64D2FF', '#FF453A'],
+          backgroundColor: ['#0A84FF', '#30D158', '#FF9F0A', '#BF5AF2', '#64D2FF', '#FF453A', '#8E8E93'],
           borderWidth: 0
         }]
       },

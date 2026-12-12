@@ -229,6 +229,7 @@ class StoreAPIBridge:
         # 2. تشغيل المحرك الذكي
         try:
             self.dc.check_and_sync_live_changes()
+            self.ai.set_session(session_id)
             report = self.ai.process_manager_request(p)
             
             # 3. تسجيل رد الذكاء الاصطناعي
@@ -298,8 +299,28 @@ class StoreAPIBridge:
     # ==========================
     # 4. الرسوم البيانية والتحليل المالي
     # ==========================
+    def _sales_charts(self) -> Optional[Dict[str, Any]]:
+        """رسوم المبيعات من نفس تعريفات الشات، حتى تتطابق الأرقام بينهما"""
+        months = self.ai.metrics.breakdown("revenue", ("month",))[-12:]
+        if not months:
+            return None
+        products = self.ai.metrics.breakdown("units", ("product",), top_n=6)
+        cats = self.ai.metrics.breakdown("revenue", ("category", "dept", "branch"))
+        if len(cats) > 7:
+            cats = cats[:6] + [("أخرى", round(sum(v for _, v in cats[6:]), 2))]
+        shorten = lambda n: n[:22] + "..." if len(n) > 24 else n  # noqa: E731
+        return {
+            "sales_trend": {"labels": [n for n, _ in months], "data": [v for _, v in months]},
+            "top_products": {"labels": [shorten(n) for n, _ in products], "data": [int(v) if v.is_integer() else v for _, v in products]},
+            "categories": {"labels": [n for n, _ in cats], "data": [v for _, v in cats]},
+        }
+
     def get_charts_data(self) -> Dict[str, Any]:
         """تجهيز بيانات الرسوم البيانية المتكيفة مع أي جدول (المبيعات أو الألعاب أو المخزون العام)"""
+        charts = self._sales_charts()
+        if charts:
+            return charts
+
         tables = self.dc.get_discovered_tables()
         if not tables:
             return {"sales_trend": {"labels": [], "data": []}, "top_products": {"labels": [], "data": []}, "categories": {"labels": [], "data": []}}
@@ -342,20 +363,20 @@ class StoreAPIBridge:
             q_m = self.dc._quote_identifier(t_metric)
             if dialect == "mssql":
                 sql_trend = (
-                    f"SELECT TOP 12 SUBSTRING(CAST({q_d} AS VARCHAR(30)), 1, 7) AS period, "
+                    f"SELECT CONVERT(VARCHAR(7), {q_d}, 120) AS period, "
                     f"ROUND(SUM({q_m}), 2) AS total_rev FROM {q_tbl} "
-                    f"WHERE {q_d} IS NOT NULL GROUP BY SUBSTRING(CAST({q_d} AS VARCHAR(30)), 1, 7) ORDER BY period ASC"
+                    f"WHERE {q_d} IS NOT NULL GROUP BY CONVERT(VARCHAR(7), {q_d}, 120) ORDER BY period ASC"
                 )
             else:
                 sql_trend = (
                     f"SELECT SUBSTR({q_d}, 1, 7) AS period, ROUND(SUM({q_m}), 2) AS total_rev "
                     f"FROM {q_tbl} WHERE {q_d} IS NOT NULL AND CAST({q_d} AS TEXT) != '' "
-                    f"GROUP BY period ORDER BY period ASC LIMIT 12"
+                    f"GROUP BY period ORDER BY period ASC"
                 )
             try:
                 _, rows, err = self.dc.execute_query(sql_trend)
                 if not err:
-                    for r in rows:
+                    for r in rows[-12:]:
                         trend_labels.append(str(r.get("period", "")))
                         trend_data.append(float(r.get("total_rev", 0.0) or 0.0))
             except Exception as e:

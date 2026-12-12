@@ -255,6 +255,8 @@ class TestAIIntelligence(unittest.TestCase):
 
                 ai._get_llama = lambda: object()
                 ai._safe_chat_completion = fake_completion
+                # The metric engine answers this question without the model; switch it off to test the retry
+                ai.metrics.answer = lambda *a, **k: None
                 res = ai.process_manager_request("كم عدد الفواتير التي تم دفعها بـ Apple Pay / كليك؟")
 
                 self.assertGreaterEqual(call_idx["n"], 2, "Expected retry when initial WHERE COUNT(*) returned 0")

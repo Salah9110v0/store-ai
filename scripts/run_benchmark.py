@@ -82,9 +82,9 @@ def main():
             json.dump({"source_type": kind, "file_path": os.path.join(PROJECT, "data", filename)}, f)
         dc = UniversalDataConnector(config_path=cfg)
         for q in (x for x in questions if x["dataset"] == name):
-            # محرك جديد لكل سؤال حتى لا يؤثر سؤال على غيره، ودون كتابة التحليل النصي لأنه لا يغير الأرقام
+            # محرك جديد لكل سؤال حتى لا يؤثر سؤال على غيره
             ai = StoreAIEngine(dc)
-            ai.formatter.generate_ai_deep_analysis = lambda *a, **k: ("", [])
+
             _, truth_rows, err = dc.execute_query(q["truth_sql"])
             if err:
                 raise RuntimeError(f"{q['question']}: {err}")
