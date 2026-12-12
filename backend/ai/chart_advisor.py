@@ -16,7 +16,9 @@ class ChartAdvisor:
         chat_fn: Optional[Callable[..., Any]] = None,
         sanitize_fn: Optional[Callable[[str, Optional[str]], str]] = None,
         retry_sql_fn: Optional[Callable[[str, str, str], Optional[str]]] = None,
+        metrics: Any = None,
     ):
+        self._metrics = metrics
         self.db = db
         self._get_llama_fn = get_llama_fn or (lambda: None)
         self._chat_fn = chat_fn or (lambda llama, **kw: llama.create_chat_completion(**kw))
@@ -106,7 +108,22 @@ class ChartAdvisor:
             chart_type = "bar"
 
         sql_query = None
-        if llama:
+        cols, rows, err = [], [], ""
+        # السؤال المفهوم يُحسب بنفس تعريفات الشات، والباقي للنموذج
+        answer = self._metrics.answer(prompt) if self._metrics else None
+        missing = self._metrics.missing_data_note(prompt) if self._metrics and not answer else ""
+        if missing:
+            return {"success": False, "error": missing}
+        if answer and answer["spec"]["dim"] and answer["rows"]:
+            label_col, main = answer["columns"][0][0], answer["main"]
+            main_label = next(label for alias, label, _ in answer["columns"] if alias == main)
+            cols = [label_col, main_label]
+            over_time = answer["spec"]["dim"] in ("month", "day", "hour") and not answer["spec"]["ranked"]
+            picked = answer["rows"][-31:] if over_time else answer["rows"][:12]
+            chart_type = "line" if over_time else "bar" if chart_type == "line" else chart_type
+            rows = [{label_col: r[label_col], main_label: r[main]} for r in picked]
+            sql_query = answer["sql"]
+        elif llama:
             limit_rule = "Use `SELECT TOP 10 ...` (T-SQL, no LIMIT)." if dialect == "mssql" else "LIMIT to 10 rows maximum."
             llm_prompt = f"""You are a business intelligence and Chart.js expert for {dialect_label}.
 Database Schema:
@@ -141,8 +158,7 @@ SQL Query:"""
             except Exception as e:
                 print(f"[StoreAI] Chart SQL error: {e}")
 
-        cols, rows, err = [], [], ""
-        if sql_query:
+        if sql_query and not rows:
             sql_query = self._sanitize_fn(sql_query, dialect) if self._sanitize_fn else sql_query
             cols, rows, err = self.db.execute_query(sql_query)
             if err and self._retry_sql_fn:
@@ -152,6 +168,9 @@ SQL Query:"""
                     r_cols, r_rows, r_err = self.db.execute_query(retry_sql)
                     if not r_err and r_rows:
                         sql_query, cols, rows, err = retry_sql, r_cols, r_rows, r_err
+
+        if not rows and self._metrics and self._metrics.breakdown("revenue", ("month",)):
+            return {"success": False, "error": "ما قدرت أفهم الرسم المطلوب. جرّب مثلاً: مبيعات كل فرع، أو المبيعات حسب الشهر."}
 
         if not rows:
             sales_keywords = ["order", "sale", "invoice", "مبيعات", "فواتير", "طلبيات", "طلبات"]
@@ -256,6 +275,11 @@ SQL Query:"""
             )
             if self._chart_suggestions_cache and self._chart_suggestions_cache.get("sig") == sig:
                 return self._chart_suggestions_cache["items"]
+
+            if self._metrics and self._metrics.breakdown("revenue", ("month",)):
+                # بيانات محل: رسوم محسوبة يقدر التطبيق يرسمها أكيد
+                ideas = ["مبيعات كل فرع", "المبيعات حسب الشهر", "مبيعات كل قسم", "أكثر الأصناف مبيعاً", "المبيعات حسب طريقة الدفع", "المبيعات حسب يوم الأسبوع"]
+                return [i for i in ideas if (self._metrics.answer(i) or {}).get("rows")][:5]
 
             llm_candidates: List[str] = []
             llama = self._get_llama_fn()

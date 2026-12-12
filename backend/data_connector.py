@@ -50,7 +50,7 @@ def validate_read_only_sql(query: str) -> Tuple[str, str]:
 
     forbidden_pattern = (
         r"\b(DROP|DELETE|INSERT|UPDATE|ALTER|CREATE|TRUNCATE|"
-        r"PRAGMA|ATTACH|DETACH|VACUUM|EXEC|EXECUTE|REPLACE|MERGE|GRANT|REVOKE)\b"
+        r"PRAGMA|ATTACH|DETACH|VACUUM|EXEC|EXECUTE|REPLACE(?!\s*\()|INTO|MERGE|GRANT|REVOKE)\b"
     )
     m_bad = re.search(forbidden_pattern, masked, re.IGNORECASE)
     if m_bad:

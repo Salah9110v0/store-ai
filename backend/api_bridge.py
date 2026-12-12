@@ -41,13 +41,55 @@ class StoreAPIBridge:
         self._window = window
 
     # ==========================
+    # قفل خصوصية المدير
+    # ==========================
+    LOCKED_TITLE = "هذا الجواب مقفول برمز المدير"
+
+    def _reads_locked_data(self, sql: str, headers: Optional[List[str]] = None) -> bool:
+        tables = {t["name"]: t["columns"] for t in self.dc.get_discovered_tables()}
+        return self.privacy.sql_reads_sensitive(sql, tables) or any(self.privacy.is_sensitive_column(h) for h in headers or [])
+
+    def _locked_report(self, prompt: str) -> Dict[str, Any]:
+        report = self.ai.formatter.format_no_answer(prompt, note="-")
+        report.update({
+            "title": self.LOCKED_TITLE,
+            "scenario": "privacy_locked",
+            "deep_analysis": "الجواب بيعتمد على أسعار التكلفة أو الأرباح، وهي مخفية بوضع الموظف. افتح وضع المدير برمز الـ PIN واسأل مرة ثانية.",
+        })
+        return report
+
+    def _mask_session(self, session: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """نسخة للعرض من المحادثة بدون أجوبة التكلفة والأرباح وقت القفل (الملف المحفوظ لا يتغير)"""
+        if not session or not self.privacy.is_locked():
+            return session or {}
+        messages = []
+        for msg in session.get("messages", []):
+            payload = msg.get("payload")
+            if isinstance(payload, dict) and self._reads_locked_data(
+                payload.get("sql") or payload.get("sql_query") or "", payload.get("table_headers")
+            ):
+                msg = {**msg, "text": self.LOCKED_TITLE, "payload": self._locked_report(payload.get("prompt", ""))}
+            messages.append(msg)
+        return {**session, "messages": messages}
+
+    def _mask_profile(self, profile: Dict[str, Any]) -> Dict[str, Any]:
+        """إخفاء بطاقات المؤشرات المحسوبة من التكلفة أو الربح وقت القفل"""
+        if not self.privacy.is_locked():
+            return profile
+        cards = [
+            {**c, "value": "••••", "formatted_value": "••••"} if self._reads_locked_data(c.get("sql", ""), [c.get("title", "")]) else c
+            for c in profile.get("kpi_cards", [])
+        ]
+        return {**profile, "kpi_cards": cards}
+
+    # ==========================
     # 1. المؤشرات والحالة العامة
     # ==========================
     def get_database_profile(self) -> Dict[str, Any]:
         """استرجاع بروفايل قاعدة البيانات والمؤشرات المحللة بالذكاء الاصطناعي"""
         try:
             self.dc.check_and_sync_live_changes()
-            return self.ai.profile_database(force_refresh=False)
+            return self._mask_profile(self.ai.profile_database(force_refresh=False))
         except Exception as e:
             return {"error": str(e), "kpi_cards": [], "suggested_questions": []}
 
@@ -55,7 +97,7 @@ class StoreAPIBridge:
         """إعادة تشغيل استكشاف وتحليل قاعدة البيانات بالذكاء الاصطناعي فورياً"""
         try:
             self.dc.check_and_sync_live_changes()
-            return self.ai.profile_database(force_refresh=True)
+            return self._mask_profile(self.ai.profile_database(force_refresh=True))
         except Exception as e:
             return {"error": str(e), "kpi_cards": [], "suggested_questions": []}
 
@@ -63,7 +105,7 @@ class StoreAPIBridge:
         """إرجاع بطاقات الأداء الرئيسية (KPIs) بناءً على بروفايل الذكاء الاصطناعي والبيانات الحية"""
         try:
             self.dc.check_and_sync_live_changes()
-            profile = self.ai.profile_database(force_refresh=False)
+            profile = self._mask_profile(self.ai.profile_database(force_refresh=False))
             cards = profile.get("kpi_cards", [])
             curr = profile.get("currency_symbol", "")
             rev_fallback = f"0.00 {curr}".strip()
@@ -231,6 +273,8 @@ class StoreAPIBridge:
             self.dc.check_and_sync_live_changes()
             self.ai.set_session(session_id)
             report = self.ai.process_manager_request(p)
+            if self.privacy.is_locked() and self._reads_locked_data(report.get("sql", ""), report.get("table_headers")):
+                report = self._locked_report(p)
             
             # 3. تسجيل رد الذكاء الاصطناعي
             self.sm.add_message(
@@ -268,8 +312,7 @@ class StoreAPIBridge:
     def switch_session(self, session_id: str) -> Dict[str, Any]:
         """تفعيل جلسة معينة وإرجاع كامل محتواها"""
         self.sm.set_active_session(session_id)
-        sess = self.sm.get_session(session_id)
-        return sess or {}
+        return self._mask_session(self.sm.get_session(session_id))
 
     def new_session(self) -> Dict[str, Any]:
         """بدء جلسة عمل جديدة فارغة"""
@@ -283,7 +326,7 @@ class StoreAPIBridge:
         return {
             "success": True,
             "sessions": self.sm.get_all_sessions(),
-            "active_session": active
+            "active_session": self._mask_session(active)
         }
 
     def clear_all_sessions(self) -> Dict[str, Any]:
@@ -293,7 +336,7 @@ class StoreAPIBridge:
         return {
             "success": True,
             "sessions": self.sm.get_all_sessions(),
-            "active_session": active
+            "active_session": self._mask_session(active)
         }
 
     # ==========================
@@ -436,7 +479,10 @@ class StoreAPIBridge:
     def generate_custom_chart(self, prompt: str) -> Dict[str, Any]:
         """توليد رسم بياني تفاعلي ومقارنة ذكية حسب طلب المستخدم عبر Qwen 2.5"""
         try:
-            return self.ai.generate_custom_chart(prompt)
+            chart = self.ai.generate_custom_chart(prompt)
+            if self.privacy.is_locked() and chart.get("success") and self._reads_locked_data(chart.get("sql", ""), [chart.get("metric_name", "")]):
+                return {"success": False, "error": "هذا الرسم بيعتمد على التكلفة أو الأرباح، وهي مخفية بوضع الموظف. افتح وضع المدير برمز الـ PIN."}
+            return chart
         except Exception as e:
             return {"success": False, "error": str(e)}
 
@@ -1092,11 +1138,12 @@ class StoreAPIBridge:
             self.dc.check_and_sync_live_changes()
             audit = self.commercial.run_smart_audit(self.dc, ai_engine=self.ai)
             if self.privacy.is_locked():
-                audit["summary"]["frozen_capital_display"] = "••••"
+                audit["summary"].update({"frozen_capital_display": "••••", "frozen_capital": "••••"})
                 safe_alerts = []
                 for al in audit.get("alerts", []):
                     c = dict(al)
                     if c.get("type") in ("pricing_loss", "dead_stock"):
+                        c["impact_value"] = None
                         c["detail"] = "تفاصيل التكلفة والربحية مخفية — افتح وضع المدير لعرضها."
                     safe_alerts.append(c)
                 audit["alerts"] = safe_alerts
@@ -1177,9 +1224,10 @@ class StoreAPIBridge:
         try:
             self.dc.check_and_sync_live_changes()
             charts_data = self.get_charts_data()
-            brief = self.commercial.gather_executive_brief_data(self.dc, self.ai, charts=charts_data)
-            curr = brief.get("currency_symbol", "")
             locked = self.privacy.is_locked()
+            cards = self._mask_profile(self.ai.profile_database(force_refresh=False)).get("kpi_cards", [])
+            brief = self.commercial.gather_executive_brief_data(self.dc, self.ai, charts=charts_data, kpi_cards=cards, hide_costs=locked)
+            curr = brief.get("currency_symbol", "")
 
             pdf, _ = self._create_branded_pdf("التقرير التنفيذي الدوري الشامل", orientation="P")
 
@@ -1192,12 +1240,7 @@ class StoreAPIBridge:
             pdf.set_font("ArabicDoc", "", 10.5)
             hl_lines = brief.get("highlights", [])
             if locked:
-                hl_lines = [
-                    "ملاحظة: وضع خصوصية المدير مفعل؛ تم إخفاء أرقام التكلفة التفصيلية في هذا المستند."
-                    if ("التكلفة" in line or "توريد" in line or "يجمد" in line)
-                    else line
-                    for line in hl_lines
-                ]
+                hl_lines = hl_lines + ["ملاحظة: وضع خصوصية المدير مفعل؛ أرقام التكلفة والأرباح مخفية في هذا المستند."]
             if hl_lines:
                 pdf.multi_cell(0, 7, "\n".join(f"• {h}" for h in hl_lines), align="R", fill=True)
                 pdf.ln(3)

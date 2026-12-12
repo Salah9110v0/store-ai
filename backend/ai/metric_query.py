@@ -85,6 +85,7 @@ STOPWORDS = set(
     اليوم_ حاليا الان هلق هلا لسا بس كمان ايضا طب طيب ماذا بالنسبه تقرير كشف ملخص خلال فتره لنا النا تاعتنا تبعنا تبعتنا
     ليش لماذا سبب اسباب شهدت سجلت المسجله مسجله بالمحل واحد عليها عليه منها منه رقم
     اعرف نعرف تعرف احكيلي قولي قوللي اعطينا عطيني ابي عايز محتاج عملناه عملناهم اعطيناه عطيناه انعملت انعمل دينار دنانير دفعت بندفع
+    رسم رسمه بياني مخطط مسار اداء توزيع تطور عبر الزمن نسب
     كيف جاب جابت جابوا جابولنا جابلنا عنده عندها عندهم مسجل يعني والله
     كلها كله كلهم الكل شغل دفع دفعها دفعوا مدفوعه المدفوعه اندفعت انباعو""".split()
 )
@@ -128,6 +129,7 @@ MEASURES = {
     "avg_month": ("متوسط المبيعات الشهرية", "money"),
     "discount": ("إجمالي الخصومات", "money"),
     "profit": ("الربح الإجمالي", "money"),
+    "margin": ("هامش الربح %", "count"),
     "customers": ("عدد الزبائن", "count"),
     "products": ("عدد الأصناف", "count"),
     "branches": ("عدد الفروع", "count"),
@@ -209,6 +211,7 @@ MISSING_CONCEPTS = [
     ("الموردين", "مورد موردين مورّد تاجر", "supplier vendor مورد"),
     ("المرتجعات", "مرتجع مرتجعات مرجع ترجيع ارجاع استرجاع", "return refund مرتجع ارجاع"),
     ("الديون والذمم", "دين ديون ذمه ذمم مديون", "debt credit due ذمم ديون"),
+    ("الزبائن", "زبون زبائن زباين عميل عملاء", "customer client عميل زبون زبائن عملاء"),
     ("الألوان", "لون الوان", "color colour لون"),
     ("المقاسات", "مقاس مقاسات", "size مقاس"),
 ]
@@ -627,6 +630,24 @@ class MetricQueryEngine:
         name = plan["columns"][0][0]
         return [] if error else [(str(r[name]), round(float(r[plan["main"]] or 0), 2)) for r in rows if r[name] is not None]
 
+    def overview(self, currency: str = "") -> List[Dict[str, Any]]:
+        """Four headline figures for the home page, or an empty list when the data is not a store's."""
+        try:
+            if not self._load().sales.get("date") or not self._source.stock:
+                return []
+        except Exception:
+            return []
+        cards = []
+        for metric, unit, icon in (("revenue", currency, "icon-revenue"), ("invoices", "فاتورة", "icon-invoices"), ("stock", "قطعة", "icon-stock")):
+            spec = {"metric": metric, "sort": metric, "dim": "", "filters": {}, "periods": [], "ranked": False, "low": False,
+                    "top_n": 0, "trend": 0, "from_sales": metric != "stock"}
+            plan = self._compile(spec)
+            if not plan:
+                return []
+            cards.append({"title": self._measure_label(metric, False), "sql": plan["sql"], "unit": unit, "icon": icon})
+        cards.append({"title": "بنود وصلت حد النواقص", "sql": f"SELECT {len(self.db.check_low_stock())}", "unit": "بند", "icon": "icon-alert"})
+        return cards
+
     def latest_date(self) -> Optional[date]:
         try:
             self._load()
@@ -909,6 +930,12 @@ class MetricQueryEngine:
             if "invoice" in metrics and flags["price_rank"]:
                 flags["high"], flags["low"] = flags["price_rank"] > 0, flags["price_rank"] < 0
             else:
+                groups = [resolve_dim(d) for _, d, _ in dims if d not in filters and resolve_dim(d) != "product"]
+                if flags["margin"] and (groups or periods or flags["count"]) and not {"product"} & set(filters):
+                    if len(set(groups)) > 1 or len(periods) > 1 or set(metrics) - {"profit", "revenue"}:
+                        return None
+                    return {"metric": "margin", "sort": "margin", "dim": groups[0] if groups else "", "filters": filters, "periods": periods,
+                            "ranked": bool(groups), "low": flags["low"], "top_n": min(flags["top_n"], 50), "trend": 0, "from_sales": True}
                 if periods or any(resolve_dim(d) != "product" for _, d, p in dims if d not in filters) or set(metrics) - {"price", "profit", "stock"}:
                     return None
                 return {"metric": "lookup", "sort": "margin" if flags["margin"] else "price", "dim": "", "filters": filters, "periods": [],
@@ -1137,13 +1164,15 @@ class MetricQueryEngine:
         if metric == "invoice_list":
             return self._compile_invoices(fact, spec)
 
-        base_metric = {"avg_day": "revenue", "avg_month": "revenue"}.get(metric, metric)
+        base_metric = {"avg_day": "revenue", "avg_month": "revenue", "margin": "profit"}.get(metric, metric)
         if base_metric not in measures:
             return None
         show = [metric]
+        if metric == "stock" and not dim and "products" in measures and {"category", "dept", "brand"} & set(spec["filters"]):
+            show.append("products")  # "كم كرت شاشة عنا": القطع وعدد الأصناف معاً
         if fact is src.sales:
             extra = COMPANIONS.get(dim, ["revenue", "invoices"]) if dim and metric in ("revenue", "units", "invoices") else (
-                ["revenue"] if metric in ("profit", "units") else ["invoices"] if metric in ("revenue", "avg_invoice") else [])
+                ["profit", "revenue"] if metric == "margin" else ["revenue"] if metric in ("profit", "units") else ["invoices"] if metric in ("revenue", "avg_invoice") else [])
             show = list(dict.fromkeys([metric] + [m for m in extra if m in measures]))
             if dim in COMPANIONS and metric in COMPANIONS[dim]:
                 show = [m for m in COMPANIONS[dim] if m in show]
@@ -1153,6 +1182,9 @@ class MetricQueryEngine:
                 total, alias = measures["revenue"]
                 needed.add(alias)
                 return f"{total} / NULLIF(COUNT(DISTINCT {src.date_part(fact['date'], m[4:])}), 0)"
+            if m == "margin":
+                needed |= {measures["profit"][1], measures["revenue"][1]}
+                return f"{measures['profit'][0]} * 100.0 / NULLIF({measures['revenue'][0]}, 0)"
             e, alias = measures[m]
             needed.add(alias)
             return e
@@ -1438,8 +1470,12 @@ class MetricQueryEngine:
     def _scenario(spec: Dict[str, Any]) -> str:
         if spec["metric"] == "lookup" and spec["ranked"]:
             return "profit_analysis" if spec["sort"] == "margin" else "price_extremes"
+        if spec["metric"] == "stock" and spec["dim"] in ("category", "dept"):
+            return "category_analysis"
         if spec["metric"] in ("lookup", "unsold") or (spec["metric"] in ("stock", "stock_value") and spec["dim"]):
             return "product_inventory"
+        if spec["metric"] == "margin":
+            return "profit_analysis"
         if spec["metric"] in ("revenue", "units", "invoices", "profit", "avg_invoice", "discount") and len(spec["periods"]) < 2:
             return SCENARIOS.get(spec["dim"], "custom_dynamic")
         return "custom_dynamic"

@@ -422,8 +422,15 @@ class CommercialAnalytics:
             "items": po_rows,
         }
 
-    def gather_executive_brief_data(self, dc, ai_engine, charts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """تجميع كافة أرقام التقرير التنفيذي الدوري الشامل بضغطة زر"""
+    def gather_executive_brief_data(
+        self,
+        dc,
+        ai_engine,
+        charts: Optional[Dict[str, Any]] = None,
+        kpi_cards: Optional[List[Dict[str, Any]]] = None,
+        hide_costs: bool = False,
+    ) -> Dict[str, Any]:
+        """تجميع كافة أرقام التقرير التنفيذي الدوري الشامل بضغطة زر (hide_costs: بدون أرقام التكلفة عند القفل)"""
         profile = ai_engine.profile_database(force_refresh=False) if ai_engine else {}
         curr = profile.get("currency_symbol", "") or ""
         charts_data = charts if isinstance(charts, dict) else {}
@@ -432,7 +439,7 @@ class CommercialAnalytics:
         po = self.build_reorder_po(dc, coverage_days=14)
 
         highlights: List[str] = []
-        cards = profile.get("kpi_cards", [])
+        cards = profile.get("kpi_cards", []) if kpi_cards is None else kpi_cards
         if cards:
             kpi_str = " | ".join(f"{c.get('title')}: {c.get('formatted_value')}" for c in cards[:4])
             highlights.append(f"ملخص المؤشرات العامة: {kpi_str}.")
@@ -454,17 +461,15 @@ class CommercialAnalytics:
 
         aud_sum = audit.get("summary", {})
         if aud_sum.get("total_alerts", 0) > 0:
-            highlights.append(
-                f"رادار التدقيق رصد {aud_sum['total_alerts']} ملاحظة ({aud_sum['critical']} حرجة)، "
-                f"بقيمة مخزون بطيء الحركة تبلغ {aud_sum['frozen_capital']:,.2f} {curr}.".strip()
-            )
+            frozen = "" if hide_costs else f"، بقيمة مخزون بطيء الحركة تبلغ {aud_sum['frozen_capital']:,.2f} {curr}".rstrip()
+            highlights.append(f"رادار التدقيق رصد {aud_sum['total_alerts']} ملاحظة ({aud_sum['critical']} حرجة){frozen}.")
         else:
             highlights.append("رادار التدقيق الذكي: لا توجد مخاطر تسعير خاسر أو تنبيهات حرجة حالياً.")
 
         if po.get("total_items", 0) > 0:
             cost_note = (
                 f" بتكلفة توريد تقديرية {po['estimated_total_cost']:,.2f} {curr}"
-                if po.get("has_cost_data")
+                if po.get("has_cost_data") and not hide_costs
                 else ""
             )
             highlights.append(

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import platform
 import secrets
 import uuid
@@ -281,9 +282,27 @@ class PrivacyPinManager:
         res["message"] = "تم إيقاف قفل خصوصية المدير."
         return res
 
+    # تسميات إضافية شائعة في جداول المحلات لا يغطيها الفحص الأساسي
+    EXTRA_SENSITIVE_TOKENS = ("ربح", "أرباح", "ارباح", "كلفة", "كلفه", "رأس_المال", "سعر_الشراء", "سعر الشراء", "purchase_price", "buy_price", "wholesale")
+
     @classmethod
     def is_sensitive_column(cls, col_name: str) -> bool:
-        return is_sensitive_column_core(str(col_name or ""))
+        low = str(col_name or "").strip().lower()
+        return is_sensitive_column_core(low) or any(tok in low for tok in cls.EXTRA_SENSITIVE_TOKENS)
+
+    @classmethod
+    def sql_reads_sensitive(cls, sql: str, tables: Dict[str, List[str]]) -> bool:
+        """هل يقرأ الاستعلام عمود تكلفة أو ربح، ولو داخل عملية حسابية أو عبر SELECT *؟
+
+        tables: اسم كل جدول وأعمدته. إذا لم يُعرف الجدول المقصود بـ * نعتبره حساساً.
+        """
+        text = re.sub(r"'(?:''|[^'])*'", "''", str(sql or "")).lower()
+        if cls.is_sensitive_column(text):
+            return True
+        if not re.search(r"(?:\bselect|\bdistinct|\ball|\btop\s*\(?\d+\)?|,|\.)\s*\*", text):
+            return False
+        used = [cols for name, cols in tables.items() if str(name).lower() in text]
+        return not used or any(cls.is_sensitive_column(c) for cols in used for c in cols)
 
     def mask_low_stock_items(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not self.is_locked():

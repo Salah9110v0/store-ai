@@ -2638,6 +2638,10 @@
 
   async function refreshViewsAfterPrivacyChange() {
     await loadCommercialState();
+    await loadKpis();
+    // أرقام معروضة من قبل القفل لا تبقى على الشاشة
+    if (elements.aiCustomChartContainer) elements.aiCustomChartContainer.classList.add('hidden');
+    if (activeSessionId) await renderSessionMessages(activeSessionId);
     await loadLowStockData();
     if (elements.selectExplorerTable && elements.selectExplorerTable.value) {
       await loadTableData(elements.selectExplorerTable.value, currentExplorerData.offset || 0);

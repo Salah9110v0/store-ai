@@ -53,6 +53,7 @@ class StoreAIEngine:
             get_llama_fn=lambda: self._get_llama(),
             chat_fn=lambda llama, **kw: self._safe_chat_completion(llama, **kw),
             sanitize_fn=lambda sql, d=None: self._sanitize_sql_for_execution(sql, dialect=d),
+            overview_fn=lambda currency: self.metrics.overview(currency),
         )
         self.chart_advisor = ChartAdvisor(
             db=self.db,
@@ -60,6 +61,7 @@ class StoreAIEngine:
             chat_fn=lambda llama, **kw: self._safe_chat_completion(llama, **kw),
             sanitize_fn=lambda sql, d=None: self._sanitize_sql_for_execution(sql, dialect=d),
             retry_sql_fn=lambda p, sql, err: self.retry_sql_with_llm(p, sql, err),
+            metrics=self.metrics,
         )
         self.formatter = ReportFormatter(currency_fn=lambda: self.detect_currency_symbol())
 
