@@ -1138,7 +1138,7 @@ class StoreAPIBridge:
                 it.get("product_code", ""),
                 it.get("branch_name", ""),
                 it.get("current_qty", 0),
-                it.get("daily_burn_rate", 0),
+                it.get("daily_burn_rate") if it.get("daily_burn_rate") is not None else "-",
                 it.get("suggested_order_qty", 0),
                 it.get("cost_price") if it.get("cost_price") is not None else "-",
                 it.get("estimated_line_cost") if it.get("estimated_line_cost") is not None else "-",

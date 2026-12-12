@@ -621,133 +621,122 @@ class UniversalDataConnector:
             return None
 
     def _enrich_stock_depletion(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """حساب معدل السحب اليومي الحقيقي (إجمالي الكمية ÷ عدد أيام الفترة) والمدة التقديرية للنفاد"""
-        velocity_map: Dict[str, float] = {}
-        try:
-            inspector = inspect(self.engine)
-            table_names = inspector.get_table_names()
-            lower_map = {t.lower(): t for t in table_names}
+        """معدل السحب اليومي لكل صنف في فرعه (الكمية المباعة ÷ أيام الفترة) والمدة التقديرية للنفاد.
 
-            # أ) الدعم التجميعي للمخطط العلائقي القياسي (sales + sale_items + products)
-            if all(k in lower_map for k in ["sales", "sale_items", "products"]):
-                s_tbl = self._quote_identifier(lower_map["sales"])
-                si_tbl = self._quote_identifier(lower_map["sale_items"])
-                p_tbl = self._quote_identifier(lower_map["products"])
-                span_days = None
-                _, d_rows, d_err = self.execute_query(f"SELECT MIN(sale_date) AS min_d, MAX(sale_date) AS max_d FROM {s_tbl}")
-                if not d_err and d_rows:
-                    span_days = self._compute_date_span_days(d_rows[0].get("min_d"), d_rows[0].get("max_d"))
-
-                agg_sql = (
-                    f"SELECT p.product_name AS k_name, p.product_code AS k_code, "
-                    f"SUM(si.quantity) AS total_qty, COUNT(*) AS tx_cnt "
-                    f"FROM {si_tbl} si "
-                    f"JOIN {p_tbl} p ON si.product_id = p.product_id "
-                    f"GROUP BY p.product_id, p.product_name, p.product_code"
-                )
-                _, rows, err = self.execute_query(agg_sql)
-                if not err and rows:
-                    for r in rows:
-                        total_qty = float(r.get("total_qty", 0.0) or 0.0)
-                        tx_cnt = float(r.get("tx_cnt", 1.0) or 1.0)
-                        rate = (total_qty / span_days) if span_days else (total_qty / max(1.0, tx_cnt))
-                        if rate > 0:
-                            for key_field in ("k_name", "k_code"):
-                                k_val = str(r.get(key_field, "") or "").strip().lower()
-                                if k_val:
-                                    velocity_map[k_val] = max(velocity_map.get(k_val, 0.0), rate)
-
-            # ب) التجميع في المخطط المرن/المسطح (Excel / CSV / Single-table Sales)
-            if not velocity_map:
-                candidates = [t for t in table_names if any(k in t.lower() for k in ["sale", "order", "invoice", "مبيعات", "فواتير"])]
-                for st in candidates:
-                    cols = inspector.get_columns(st)
-                    col_names = [c["name"] for c in cols]
-                    name_col = self._pick_item_name_col(col_names)
-                    code_col = next((c for c in col_names if any(k in c.lower() for k in ["code", "sku", "كود", "رمز"])), None)
-                    qty_col = next((c for c in col_names if any(k in c.lower() for k in ["quantity", "qty", "الكمية", "كمية", "عدد"])), None)
-                    date_col = next((c for c in col_names if any(k in c.lower() for k in ["date", "time", "created", "تاريخ", "وقت"])), None)
-
-                    if not (qty_col and (name_col or code_col)):
-                        continue
-
-                    q_st = self._quote_identifier(st)
-                    q_qty = self._quote_identifier(qty_col)
-                    span_days = None
-                    if date_col:
-                        q_date = self._quote_identifier(date_col)
-                        _, d_rows, d_err = self.execute_query(
-                            f"SELECT MIN({q_date}) AS min_d, MAX({q_date}) AS max_d FROM {q_st} WHERE {q_date} IS NOT NULL"
-                        )
-                        if not d_err and d_rows:
-                            span_days = self._compute_date_span_days(d_rows[0].get("min_d"), d_rows[0].get("max_d"))
-
-                    sel_parts = []
-                    grp_parts = []
-                    if name_col:
-                        qn = self._quote_identifier(name_col)
-                        sel_parts.append(f"{qn} AS k_name")
-                        grp_parts.append(qn)
-                    if code_col:
-                        qc = self._quote_identifier(code_col)
-                        sel_parts.append(f"{qc} AS k_code")
-                        grp_parts.append(qc)
-
-                    sql = (
-                        f"SELECT {', '.join(sel_parts)}, SUM({q_qty}) AS total_qty, COUNT(*) AS tx_cnt "
-                        f"FROM {q_st} GROUP BY {', '.join(grp_parts)}"
-                    )
-                    _, rows, err = self.execute_query(sql)
-                    if not err and rows:
-                        for r in rows:
-                            total_qty = float(r.get("total_qty", 0.0) or 0.0)
-                            tx_cnt = float(r.get("tx_cnt", 1.0) or 1.0)
-                            rate = (total_qty / span_days) if span_days else (total_qty / max(1.0, tx_cnt))
-                            if rate > 0:
-                                for key_field in ("k_name", "k_code"):
-                                    k_val = str(r.get(key_field, "") or "").strip().lower()
-                                    if k_val:
-                                        velocity_map[k_val] = max(velocity_map.get(k_val, 0.0), rate)
-                        if velocity_map:
-                            break
-        except Exception:
-            pass
-
+        بدون تواريخ بيع لا يُحسب معدل، والصنف الذي لم يُبع في الفرع يظهر "لا يوجد سحب" بدل رقم تقديري.
+        """
+        sales = self._load_item_sales()
         for it in items:
             q = float(it.get("quantity", 0) or 0)
-            min_lvl = float(it.get("min_reorder_level", 5) or 5)
-            name_key = str(it.get("product_name", "")).strip().lower()
-            code_key = str(it.get("product_code", "")).strip().lower()
-
-            daily_burn = velocity_map.get(name_key) or velocity_map.get(code_key)
-            if not daily_burn or daily_burn <= 0:
-                daily_burn = max(round(min_lvl / 7.0, 1), 0.5)
+            rate = self._item_daily_rate(it, sales)
 
             if q <= 0:
-                est_days = 0
-                urgency = "out"
-                badge = "نفد بالكامل (0 يوم)"
+                est_days: Optional[float] = 0
+                urgency, badge = "out", "نفد بالكامل (0 يوم)"
+            elif not rate:
+                est_days = None
+                urgency, badge = "caution", "لا يوجد سحب" if rate == 0 else "لا توجد بيانات سحب"
             else:
-                est_days = round(q / daily_burn, 1)
+                est_days = round(q / rate, 1)
                 if est_days <= 1:
-                    urgency = "critical"
-                    badge = "متبقي نحو يوم واحد ⚠️"
+                    urgency, badge = "critical", "متبقي نحو يوم واحد ⚠️"
                 elif est_days <= 3:
-                    urgency = "critical"
-                    badge = f"متبقي نحو {int(est_days)} أيام"
+                    urgency, badge = "critical", f"متبقي نحو {int(est_days)} أيام"
                 elif est_days <= 7:
-                    urgency = "warning"
-                    badge = f"متبقي نحو {int(est_days)} أيام"
+                    urgency, badge = "warning", f"متبقي نحو {int(est_days)} أيام"
                 else:
-                    urgency = "caution"
-                    badge = f"متبقي {int(est_days)} يوم"
+                    urgency, badge = "caution", f"متبقي {int(est_days)} يوم"
 
             it["estimated_days"] = est_days
-            it["daily_burn_rate"] = round(daily_burn, 2)
+            it["daily_burn_rate"] = None if rate is None else round(rate, 3 if rate < 0.1 else 2)
             it["urgency_level"] = urgency
             it["urgency_badge"] = badge
 
         return items
+
+    @staticmethod
+    def _item_daily_rate(item: Dict[str, Any], sales: Dict[str, Any]) -> Optional[float]:
+        """None: no dated sales to compute from. 0: the item was not sold (in its branch)."""
+        if not sales:
+            return None
+        clean = lambda v: str(v or "").strip().lower()  # noqa: E731
+        name, code, branch = clean(item.get("product_name")), clean(item.get("product_code")), clean(item.get("branch_name"))
+        key = next((k for k in ((name, code), ("", code), (name, "")) if any(k) and k in sales["total"]), None)
+        if key is None:
+            return 0.0
+        if branch in sales["branches"]:
+            return sales["by_branch"].get((key, branch), 0.0) / sales["days"]
+        return sales["total"][key] / sales["days"]
+
+    def _load_item_sales(self) -> Dict[str, Any]:
+        """Units sold per item and per (item, branch) over the recorded sales period; empty when it cannot be computed."""
+        try:
+            inspector = inspect(self.engine)
+            table_names = inspector.get_table_names()
+        except Exception:
+            return {}
+        lower_map = {t.lower(): t for t in table_names}
+        q = self._quote_identifier
+
+        def collect(select_items: str, date_sql: str) -> Dict[str, Any]:
+            _, d_rows, d_err = self.execute_query(date_sql)
+            days = self._compute_date_span_days(d_rows[0].get("min_d"), d_rows[0].get("max_d")) if not d_err and d_rows else None
+            _, rows, err = self.execute_query(select_items)
+            if err or not rows or not days:
+                return {}
+            out: Dict[str, Any] = {"days": days, "total": {}, "by_branch": {}, "branches": set()}
+            for r in rows:
+                qty = float(r.get("total_qty") or 0)
+                name, code, branch = (str(r.get(k) or "").strip().lower() for k in ("k_name", "k_code", "k_branch"))
+                if branch:
+                    out["branches"].add(branch)
+                for key in {(name, code), ("", code), (name, "")} - {("", "")}:
+                    out["total"][key] = out["total"].get(key, 0.0) + qty
+                    if branch:
+                        out["by_branch"][(key, branch)] = out["by_branch"].get((key, branch), 0.0) + qty
+            return out
+
+        # أ) المخطط العلائقي القياسي (sales + sale_items + products)
+        if all(k in lower_map for k in ["sales", "sale_items", "products"]):
+            s_tbl, si_tbl, p_tbl = (q(lower_map[k]) for k in ("sales", "sale_items", "products"))
+            sales_cols = {c["name"].lower() for c in inspector.get_columns(lower_map["sales"])}
+            branch_sel = branch_join = branch_grp = ""
+            if "branches" in lower_map and "branch_id" in sales_cols:
+                branch_sel, branch_grp = ", b.branch_name AS k_branch", ", b.branch_name"
+                branch_join = f" JOIN {s_tbl} s ON s.sale_id = si.sale_id JOIN {q(lower_map['branches'])} b ON b.branch_id = s.branch_id"
+            result = collect(
+                f"SELECT p.product_name AS k_name, p.product_code AS k_code{branch_sel}, SUM(si.quantity) AS total_qty "
+                f"FROM {si_tbl} si JOIN {p_tbl} p ON si.product_id = p.product_id{branch_join} "
+                f"GROUP BY p.product_name, p.product_code{branch_grp}",
+                f"SELECT MIN(sale_date) AS min_d, MAX(sale_date) AS max_d FROM {s_tbl}",
+            )
+            if result:
+                return result
+
+        # ب) المخطط المسطح (Excel / CSV / جدول مبيعات واحد)
+        for st in table_names:
+            if not any(k in st.lower() for k in ["sale", "order", "invoice", "مبيعات", "فواتير"]):
+                continue
+            col_names = [c["name"] for c in inspector.get_columns(st)]
+            find = lambda keys: next((c for c in col_names if any(k in c.lower() for k in keys)), None)  # noqa: E731
+            parts = {
+                "k_name": self._pick_item_name_col(col_names),
+                "k_code": find(["code", "sku", "كود", "رمز"]),
+                "k_branch": find(["branch", "store", "فرع"]),
+            }
+            qty_col = find(["quantity", "qty", "الكمية", "كمية", "عدد"])
+            date_col = find(["date", "time", "created", "تاريخ", "وقت"])
+            if not (qty_col and date_col and (parts["k_name"] or parts["k_code"])):
+                continue
+            used = {alias: q(col) for alias, col in parts.items() if col}
+            result = collect(
+                f"SELECT {', '.join(f'{col} AS {alias}' for alias, col in used.items())}, SUM({q(qty_col)}) AS total_qty "
+                f"FROM {q(st)} GROUP BY {', '.join(used.values())}",
+                f"SELECT MIN({q(date_col)}) AS min_d, MAX({q(date_col)}) AS max_d FROM {q(st)} WHERE {q(date_col)} IS NOT NULL",
+            )
+            if result:
+                return result
+        return {}
 
     def get_summary_kpis(self) -> Dict[str, Any]:
         """جلب المؤشرات التنفيذية بمرونة وذكاء فائق حسب الجداول المكتشفة أياً كان تصميمها"""

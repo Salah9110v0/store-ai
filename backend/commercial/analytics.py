@@ -378,9 +378,12 @@ class CommercialAnalytics:
         for it in low_items:
             cur_qty = int(it.get("quantity") or 0)
             min_lvl = int(it.get("min_reorder_level") or 5)
-            burn = float(it.get("daily_burn_rate") or 0.5)
-            target_qty = max(min_lvl * 2, math.ceil(burn * safe_days))
-            order_qty = max(1, int(target_qty - cur_qty))
+            burn = it.get("daily_burn_rate")
+            # صنف لم يُبع في هذا الفرع: نكمله لحد الأمان فقط، ولا نطلبه إذا كان عند الحد
+            target_qty = min_lvl if burn == 0 else max(min_lvl * 2, math.ceil(float(burn or 0) * safe_days))
+            order_qty = int(target_qty - cur_qty)
+            if order_qty <= 0:
+                continue
 
             raw_cost = it.get("cost_price")
             unit_cost = 0.0
@@ -403,7 +406,7 @@ class CommercialAnalytics:
                 "category_name": it.get("category_name", "عام"),
                 "current_qty": cur_qty,
                 "min_reorder_level": min_lvl,
-                "daily_burn_rate": round(burn, 2),
+                "daily_burn_rate": burn,
                 "estimated_days": it.get("estimated_days", 0),
                 "suggested_order_qty": order_qty,
                 "cost_price": unit_cost if unit_cost > 0 else None,

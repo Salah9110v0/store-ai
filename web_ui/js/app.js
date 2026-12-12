@@ -1721,6 +1721,10 @@
           const key = `${p.product_code || ''}::${p.product_name || ''}::${p.branch_name || ''}`;
           currentPoQtyMap[key] = p.suggested_order_qty;
         });
+        // صنف غير موجود بأمر الشراء لا يحتاج طلب
+        currentLowStockData.forEach(it => {
+          currentPoQtyMap[`${it.product_code || ''}::${it.product_name || ''}::${it.branch_name || ''}`] ??= 0;
+        });
         if (elements.poSummaryPill) {
           const costPart = poRes.has_cost_data
             ? ` • التكلفة التقديرية: ${poRes.estimated_total_cost === '••••' ? '••••' : Number(poRes.estimated_total_cost || 0).toLocaleString()}`
@@ -1752,13 +1756,15 @@
       const badgeClass = isOut ? 'badge-stock-out' : 'badge-stock-critical';
 
       // Urgency badge calculation & styling
-      const estDays = it.estimated_days !== undefined ? it.estimated_days : (isOut ? 0 : Math.max(1, Math.round(qtyVal / 0.8)));
-      const urgencyBadge = it.urgency_badge || (isOut ? 'نفد بالكامل (0 يوم)' : `متبقي نحو ${estDays} أيام`);
+      const estDays = it.estimated_days ?? (isOut ? 0 : null);
+      const urgencyBadge = it.urgency_badge || (isOut ? 'نفد بالكامل (0 يوم)' : 'لا توجد بيانات سحب');
       let urgencyStyle = 'background: rgba(255, 69, 58, 0.15); color: #ff453a; border: 1px solid rgba(255, 69, 58, 0.3);';
       if (!isOut && estDays > 7) {
         urgencyStyle = 'background: rgba(94, 92, 230, 0.15); color: #af52de; border: 1px solid rgba(94, 92, 230, 0.3);';
       } else if (!isOut && estDays > 3) {
         urgencyStyle = 'background: rgba(255, 159, 10, 0.15); color: #ff9f0a; border: 1px solid rgba(255, 159, 10, 0.3);';
+      } else if (estDays === null) {
+        urgencyStyle = 'background: rgba(142, 142, 147, 0.15); color: #9FA4B2; border: 1px solid rgba(142, 142, 147, 0.3);';
       }
 
       const costDisplay = it.cost_price === '••••'
@@ -1767,8 +1773,8 @@
 
       tr.innerHTML = `
         <td><span class="${badgeClass}">${statusText}</span></td>
-        <td style="font-weight: 600;">${escapeHtml(it.name || it.item_name || it.product_name || '-')}</td>
-        <td style="color: var(--text-secondary);">${escapeHtml(it.category || it.category_name || it.dept || it.branch_name || '-')}</td>
+        <td style="font-weight: 600;">${escapeHtml(it.name || it.item_name || it.product_name || '-')}<div style="font-size: 11px; font-weight: 400; color: var(--text-secondary);">${escapeHtml(it.branch_name || '')}</div></td>
+        <td style="color: var(--text-secondary);">${escapeHtml(it.category || it.category_name || it.dept || '-')}</td>
         <td style="font-weight: 700; color: ${isOut ? 'var(--apple-red)' : 'var(--apple-orange)'};">${qtyVal}</td>
         <td>
           <span style="display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; ${urgencyStyle}">
@@ -1776,7 +1782,7 @@
           </span>
         </td>
         <td>${minVal}</td>
-        <td style="color: #60a5fa; font-weight: 600;">+${orderQty} قطعة</td>
+        <td style="color: #60a5fa; font-weight: 600;">${orderQty > 0 ? `+${orderQty} قطعة` : 'لا يلزم'}</td>
         <td>${escapeHtml(costDisplay)}</td>
       `;
       elements.tbodyLowStock.appendChild(tr);
@@ -1801,13 +1807,14 @@
 
   async function exportLowStockToExcel() {
     if (!pyApi || currentLowStockData.length === 0) return;
-    const headers = ['الحالة', 'اسم الصنف', 'القسم', 'الرصيد المتبقي', 'معدل النفاد والمدة التقديرية', 'حد الأمان', 'العجز التقديري', 'سعر التكلفة'];
+    const headers = ['الحالة', 'اسم الصنف', 'الفرع', 'القسم', 'الرصيد المتبقي', 'معدل النفاد والمدة التقديرية', 'حد الأمان', 'العجز التقديري', 'سعر التكلفة'];
     const rows = currentLowStockData.map(it => [
       it.deficit_type || (it.quantity <= 0 ? 'نفد تماماً' : 'أوشك على النفاد'),
       it.name || it.item_name || it.product_name || '',
+      it.branch_name || '',
       it.category || it.category_name || it.dept || '',
       it.current_stock || it.quantity || it.qty || 0,
-      it.urgency_badge || (it.estimated_days !== undefined ? `متبقي ${it.estimated_days} يوم` : '-'),
+      it.urgency_badge || '-',
       it.safety_limit || it.min_reorder_level || it.min_limit || 10,
       it.needed_units || Math.max(0, (it.min_reorder_level || 5) - (it.quantity || 0)),
       it.cost_price || ''
