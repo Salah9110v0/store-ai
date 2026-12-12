@@ -50,11 +50,11 @@ _ROLE_PATTERNS: List[Tuple[str, str]] = [
     ("notes", r"ملاحظ\w*|notes?|remarks?"),
     ("doc_type", r"نوع (?:فاتوره|حركه|سند|مستند|عمليه)|حاله (?:فاتوره|طلب)|(?:doc|document|transaction|trans|invoice|order|sale)(?: type| status)|حركه"),
     ("min_level", r"حد (?:امان|طلب|ادني|اعاده طلب)|حد ادني.*|(?:min|minimum)(?: \w+)*|reorder(?: \w+)*|نقطه (?:اعاده )?طلب"),
-    ("payment", r"(?:طريقه|نوع|وسيله|اسلوب) دفع|payment(?: \w+)?|pay(?: \w+)?|tender(?: type)?"),
+    ("payment", r"(?:طريقه|نوع|وسيله|اسلوب) دفع|pay(?:ment)?(?: (?:method|type|mode|way|name|kind|status))?|tender(?: type)?"),
     ("time", r"وقت(?: \w+)?|ساعه(?: \w+)?|(?:\w+ )?time"),
     ("date", r"(?!.*(?:انتهاء|صلاحيه|استحقاق|ميلاد|expir|due|birth))(?:تاريخ(?: \w+)*|(?:\w+ )*date|date(?: \w+)*)|يوم|created(?: at)?|timestamp|datetime"),
     ("invoice", r"(?:رقم|كود|رمز) (?:فاتوره|سند|طلب|طلبيه|حركه|مستند|عمليه|وصل|ايصال)|فاتوره(?: رقم)?|(?:invoice|order|receipt|bill|transaction|trans|ticket|sale|doc|document)(?: (?:no|number|num|id|code|ref))?|inv(?: no| number)?"),
-    ("customer", r"(?:اسم )?(?:عميل|زبون|مشتري)|(?:customer|client|buyer)(?: name)?"),
+    ("customer", r"(?:اسم )?(?:عميل|زبون|مشتري)(?: \w+)?|(?:customer|client|buyer)(?: name)?"),
     ("supplier", r"(?:اسم )?(?:مورد|تاجر)|(?:supplier|vendor)(?: name)?"),
     ("employee", r"(?:اسم )?(?:موظف|بائع|مندوب|كاشير|مستخدم)|(?:cashier|employee|salesman|sales ?person|seller|user)(?: name)?"),
     ("code", r"(?:كود|رمز|رقم) (?:صنف|ماده|منتج|سلعه|قطعه|موديل)|باركود|كود|رمز|(?:item|product) (?:code|no|number|id)|sku|barcode|code|upc"),
@@ -66,17 +66,32 @@ _ROLE_PATTERNS: List[Tuple[str, str]] = [
     ("size", r"مقاس|قياس|size"),
     ("color", r"لون|colou?r"),
     ("net", r"صافي(?: \w+)*|(?:مبلغ|قيمه|اجمالي|سعر) (?:صافي|نهائي|بعد (?:خصم|ضريبه))|net(?: \w+)*|(?:مبلغ )?مستحق|grand total"),
-    ("discount", r"(?:قيمه |مبلغ |اجمالي )?خصم|discount(?: amount)?|disc"),
+    ("discount", r"(?:قيمه |مبلغ |اجمالي )?خصم|(?:total |invoice |line |unit price |item )?discount(?: amount| value| percent| percentage| pct| rate)?|disc|نسبه خصم"),
     ("profit", r"(?:صافي |اجمالي |قيمه |هامش )?ربح|ارباح|profit|margin"),
-    ("cost", r"(?:سعر |متوسط )?(?:تكلفه|كلفه|شراء|راس مال)(?: \w+)?|(?:unit |item |avg |average )?cost(?: price)?|purchase price|buy(?:ing)? price"),
-    ("unit_price", r"سعر(?: (?:وحده|بيع|مفرد|افرادي|قطعه|صنف|ماده|حبه|مستهلك|مفرق|واحد))?|افرادي|(?:unit |selling |sale |sales |retail |item )?price|rate"),
-    ("total", r"(?:اجمالي|مجموع|قيمه|مبلغ|حاصل)(?: (?:اجمالي|كلي|مبلغ|سعر|سطر|فاتوره|مبيعات|بيع|مبيع|قيمه|طلب))?|(?:line |sub ?|sales |total |invoice |order )?(?:total|amount|value)(?: (?:price|amount|sales|value))?|sales|revenue|extended price|مبيعات"),
-    ("stock", r"رصيد(?: (?:حالي|مخزون|متوفر|كميه))?|مخزون(?: حالي)?|كميه (?:متوفره|حاليه|متاحه|مخزون|متبقيه|موجوده)|متوفر|متبقي|(?:in |current |available )?stock(?: qty| quantity| level)?|on hand(?: qty)?|(?:qty|quantity) (?:on hand|in stock|available)|available(?: qty)?|balance"),
-    ("qty", r"كميه(?: (?:مباعه|بيع|مبيعه|مبيعات))?|عدد(?: (?:قطع|وحدات|حبات|اصناف مباعه))?|مباع|(?:sold |sales )?(?:qty|quantity)(?: sold)?|units?(?: sold)?|pcs|pieces"),
+    ("cost", r"(?:سعر |متوسط )?(?:تكلفه|كلفه|شراء|راس مال)(?: \w+)?|(?:unit |item |avg |average |last |standard )?cost(?: price)?|(?:last |average )?purchase price|buy(?:ing)? price|(?:average|standard) price"),
+    ("unit_price", r"سعر(?: (?:وحده|بيع|مفرد|افرادي|قطعه|صنف|ماده|حبه|مستهلك|مفرق|واحد))?|افرادي|(?:unit |selling |sell |sale |sales |retail |item |list )?price|price unit|retail|rate"),
+    ("total", r"(?:price )?(?:sub ?)?total|amount total|(?:اجمالي|مجموع|قيمه|مبلغ|حاصل)(?: (?:اجمالي|كلي|مبلغ|سعر|سطر|فاتوره|مبيعات|بيع|مبيع|قيمه|طلب))?|(?:line |sub ?|sales |total |invoice |order )?(?:total|amount|value)(?: (?:price|amount|sales|value))?|sales|revenue|extended price|مبيعات"),
+    ("stock", r"(?:units?|quantity|qty) (?:in stock|on hand)|رصيد(?: (?:حالي|مخزون|متوفر|كميه))?|مخزون(?: حالي)?|كميه (?:متوفره|حاليه|متاحه|مخزون|متبقيه|موجوده)|متوفر|متبقي|(?:in |current |available )?stock(?: qty| quantity| level)?|on hand(?: qty)?|(?:qty|quantity) available|available(?: qty)?|(?:qty |quantity |stock |current )?balance"),
+    ("qty", r"(?:order|sale|sales|sold|invoice|item) (?:qty|quantity)|كميه(?: (?:مباعه|بيع|مبيعه|مبيعات))?|عدد(?: (?:قطع|وحدات|حبات|اصناف مباعه))?|مباع|(?:sold |sales )?(?:qty|quantity)(?: sold)?|units?(?: sold)?|pcs|pieces"),
     ("product", r"(?:اسم |وصف |بيان )?(?:صنف|ماده|منتج|سلعه|قطعه|موديل|بضاعه)|بيان|وصف|(?:item|product|article|goods|model)(?: (?:name|description|desc|title))?|description"),
     ("name", r"اسم|name|title"),
 ]
 _ROLE_RE = [(role, re.compile(rf"^(?:{pattern})$")) for role, pattern in _ROLE_PATTERNS]
+# Short names used inside databases ("tblSlsH", "CstPrc", "ItmNm"), written in full before the patterns are tried
+_SHORT_WORDS = {
+    "inv": "invoice", "invc": "invoice", "cust": "customer", "cst": "cost", "clnt": "client", "itm": "item", "prod": "product", "prd": "product", "mat": "item",
+    "material": "item", "art": "article", "grp": "group", "gr": "group", "cat": "category", "categ": "category", "ctg": "category", "qty": "quantity", "qnt": "quantity",
+    "qte": "quantity", "quan": "quantity", "prc": "price", "pric": "price", "amt": "amount", "amnt": "amount", "nm": "name", "nme": "name", "no": "number", "num": "number",
+    "nbr": "number", "sls": "sales", "sal": "sales", "dsc": "discount", "disc": "discount", "descr": "description", "desc": "description", "str": "store", "wh": "warehouse",
+    "whs": "warehouse", "br": "branch", "brn": "branch", "brnch": "branch", "emp": "employee", "usr": "user", "stk": "stock", "bal": "balance", "dt": "date", "tot": "total",
+    "ttl": "total", "typ": "type", "pay": "payment", "pmt": "payment", "supp": "supplier", "sup": "supplier", "vend": "vendor", "pur": "purchase", "purch": "purchase",
+    "prch": "purchase", "ret": "return", "rtn": "return", "barcd": "barcode", "bcode": "barcode", "dtl": "details", "det": "details", "dtls": "details", "hdr": "header",
+    "hd": "header", "trn": "transaction", "trx": "transaction", "txn": "transaction", "min": "min", "max": "max", "avg": "average", "addr": "address", "tel": "phone", "mob": "mobile",
+    "val": "value", "cd": "code", "tmp": "temp", "dept": "department", "ord": "order", "rcpt": "receipt", "qoh": "quantity on hand", "uom": "unit", "tmpl": "template",
+}
+_FULL_WORDS = set("""invoice customer client item product article group category quantity price amount name number sales sale discount description store warehouse branch employee
+user stock balance date total type payment supplier vendor purchase return barcode details detail header transaction code order receipt unit cost id guid brand cashier on hand
+net line sub hand min level reorder time bill tax city phone value department address""".split())
 _IDENTIFIER_ROLES = {"invoice", "code", "phone"}
 _NUMBER_ROLES = {"qty", "unit_price", "total", "net", "discount", "cost", "profit", "stock", "min_level", "tax", "invoice_count"}
 _PURCHASE_RE = re.compile(r"مشتريات|شراء|purchas|توريد|مصروف|مصاريف|expens")
@@ -113,12 +128,35 @@ def header_words(header: Any) -> str:
     text = re.sub(r"([a-z])([A-Z])", r"\1 \2", str(header or "").translate(ARABIC_DIGITS))
     text = re.sub(r"\(.*?\)", " ", text)  # "السعر (دينار)"
     words = re.sub(r"[^\w]|_", " ", normalize_arabic(text)).split()
-    return " ".join(w[2:] if w.startswith("ال") and len(w) > 4 else w for w in words)
+    return " ".join(w[2:] if w.startswith("ال") and len(w) > 3 else w for w in words)
+
+
+def _split_glued(word: str) -> List[str]:
+    """"custname" and "slsprc" are two words. Only when every part is a known word."""
+    best: List[Optional[List[str]]] = [[]] + [None] * len(word)
+    for end in range(2, len(word) + 1):
+        for start in range(0, end - 1):
+            part = word[start:end]
+            if best[start] is not None and (part in _FULL_WORDS or part in _SHORT_WORDS) and (best[end] is None or len(best[start]) + 1 < len(best[end])):
+                best[end] = best[start] + [part]
+    return best[-1] or [word]
+
+
+def full_words(name: Any) -> str:
+    """The words of a database name without its abbreviations: "tblSlsD.CstPrc" is "cost price"."""
+    out = []
+    for word in header_words(name).split():
+        parts = [word] if not re.fullmatch(r"[a-z]+", word) or word in _FULL_WORDS or word in _SHORT_WORDS else _split_glued(word)
+        out += [_SHORT_WORDS.get(p, p) for p in parts]
+    return re.sub(r"\bsales? (?:person|man|rep)\b", "salesperson", " ".join(out))
 
 
 def role_of(header: Any) -> str:
-    words = header_words(header)
-    return next((role for role, rx in _ROLE_RE if rx.match(words)), "") if words else ""
+    for words in dict.fromkeys((header_words(header), full_words(header))):
+        found = next((role for role, rx in _ROLE_RE if rx.match(words)), "") if words else ""
+        if found:
+            return found
+    return ""
 
 
 def _clean_name(header: Any, position: int, used: set) -> str:
@@ -180,7 +218,12 @@ def _as_number(text: str, comma_decimal: bool) -> Optional[float]:
 
 def _parse_numbers(series: pd.Series, role: str) -> Optional[pd.Series]:
     """Numbers written as text. None when the column is not numeric."""
+    if series.dtype.kind in "iuf":
+        return None
     filled = series.dropna()
+    if len(filled) > 5000 and all(isinstance(v, str) for v in filled.iloc[:200]) and role not in _NUMBER_ROLES and any(
+            _as_number(v, False) is None for v in filled.iloc[:200]):
+        return None  # a long column of words needs no full check
     texts = filled[filled.map(lambda v: isinstance(v, str))]
     if texts.empty:
         return None
@@ -218,8 +261,17 @@ def _day_first(parts: List[Tuple[str, ...]]) -> Tuple[bool, bool]:
 def _parse_dates(series: pd.Series, named_date: bool) -> Tuple[Optional[pd.Series], bool]:
     """(ISO dates or None, whether day and month could be told apart)."""
     filled = series.dropna()
-    if filled.empty:
+    if filled.empty or (series.dtype.kind in "iuf" and not named_date):
         return None, True
+    if len(filled) > 5000 and all(isinstance(v, str) for v in filled.iloc[:200]):  # large tables: read every distinct text once
+        codes, unique = pd.factorize(filled)
+        if len(unique) < len(filled) * 0.9 or not named_date:
+            if not named_date and not any(_DATE_TEXT.match(str(v).translate(ARABIC_DIGITS)) for v in unique[:200]):
+                return None, True
+            parsed, certain = _parse_dates(pd.Series(unique, dtype=object), named_date)
+            if parsed is None:
+                return None, certain
+            return pd.Series(parsed.values[codes], index=filled.index, dtype=object).reindex(series.index).where(lambda s: s.notna(), None), certain
     native = filled.map(lambda v: hasattr(v, "year") and hasattr(v, "month"))
     texts = filled[~native & filled.map(lambda v: isinstance(v, str))]
     matches = {t: _DATE_TEXT.match(t.translate(ARABIC_DIGITS)) for t in texts.unique()}
@@ -311,6 +363,11 @@ def clean_table(raw: pd.DataFrame, name: str, overrides: Optional[Dict[str, str]
         body = _drop_report_rows(body, header, roles, notes).reset_index(drop=True)
     roles = _settle_roles(roles, header, overrides)
 
+    return build_table(name, body, header, roles, notes)
+
+
+def build_table(name: str, body: pd.DataFrame, header: List[Any], roles: List[str], notes: List[str]) -> ImportedTable:
+    """Reads the values of every column according to its role and prepares the table for calculations."""
     frame = pd.DataFrame(index=body.index)
     unsure_dates = False
     used: set = set()
@@ -330,10 +387,13 @@ def clean_table(raw: pd.DataFrame, name: str, overrides: Optional[Dict[str, str]
         if parsed is None:
             parsed = _parse_numbers(series, role)
         if parsed is None:
-            parsed = series.map(_plain_value)
+            parsed = series if series.dtype.kind in "iu" else series.map(_plain_value)
         own_name = _clean_name(head, i, set())
         final = _clean_name(own_name if own_name.lower() in _KNOWN_NAMES else ROLE_NAMES.get(role) or head, i, used)
-        frame[final] = parsed.infer_objects()
+        parsed = parsed.infer_objects()
+        if role in _IDENTIFIER_ROLES and parsed.dtype.kind == "f" and (parsed.dropna() % 1 == 0).all():
+            parsed = parsed.astype("Int64")  # an empty number must not turn invoice 1001 into 1001.0
+        frame[final] = parsed
         columns.append({"original": str(head) if not _is_empty(head) else final, "role": role if role in ROLE_NAMES else "", "name": final})
     if unsure_dates:
         notes.append("التواريخ انقرأت على أساس اليوم أولاً ثم الشهر (مثال: 03/05 = 3 أيار).")

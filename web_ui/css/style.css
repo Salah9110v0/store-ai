@@ -2895,3 +2895,8 @@ dialog.audit-dialog {
   width: 150px;
   flex: none;
 }
+
+/* وقت آخر تحديث للبيانات */
+.sync-state { font-size: 11px; color: var(--text-secondary); white-space: nowrap; align-self: center; }
+.sync-state.sync-error { color: #fbbf24; }
+@media (max-width: 1100px) { .sync-state { display: none; } }

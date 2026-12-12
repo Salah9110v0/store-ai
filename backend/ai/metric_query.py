@@ -478,7 +478,8 @@ class _Source:
                     "discount": "", "customer_key": fields.get("customer", ("",))[0],
                 }
 
-        for table, cols in self._cols.items():
+        for table in self.db.analysis_tables():
+            cols = self._cols.get(table, [])
             if (src and table == src["table"]) or self.db.is_movement_table(table):
                 continue
             qty = pick(cols, ("stock", "الكمية_المتوفرة", "quantity", "الرصيد", "مخزون", "qty", "كمية"))
@@ -587,7 +588,7 @@ class MetricQueryEngine:
 
     # -------------------------------------------------------------- cached facts about the data
     def _load(self) -> Optional[_Source]:
-        key = (id(self.db.engine), getattr(self.db, "last_file_mtime", 0))
+        key = (id(self.db.engine), self.db.data_version)
         if self._source is None or key != self._source_key or time.time() - self._loaded_at > 300:
             self._source, self._source_key, self._loaded_at = _Source(self.db), key, time.time()
             self._values, self._max_date, self._min_date = {}, None, None

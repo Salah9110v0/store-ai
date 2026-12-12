@@ -33,7 +33,7 @@ class CommercialAnalytics:
             return None
         try:
             inspector = inspect(dc.engine)
-            tables = inspector.get_table_names()
+            tables = dc.analysis_tables()
             candidates = [
                 t for t in tables
                 if any(k in t.lower() for k in ("sale", "order", "invoice", "مبيعات", "فواتير", "طلبات"))

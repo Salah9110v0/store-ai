@@ -169,6 +169,7 @@
     wizardSrcBtns: document.querySelectorAll('.wizard-src-btn'),
     wizardFilePath: document.getElementById('wizard-file-path'),
     btnWizardBrowse: document.getElementById('btn-wizard-browse'),
+    syncState: document.getElementById('sync-state'),
     importReport: document.getElementById('import-report'),
     importReportBody: document.getElementById('import-report-body'),
     btnSaveColumns: document.getElementById('btn-save-columns'),
@@ -260,6 +261,36 @@
     }
 
     await refreshAllData();
+    watchDataChanges();
+  }
+
+  // البيانات تتغير مع كل بيعة: نسأل كل 10 ثواني، وإذا في جديد نحدّث الأرقام والصفحة المفتوحة بدون ما نقاطع المستخدم
+  let shownDataVersion = null;
+  async function watchDataChanges() {
+    if (!pyApi || typeof pyApi.get_data_state !== 'function') return;
+    try {
+      const state = await pyApi.get_data_state();
+      if (state) {
+        if (shownDataVersion !== null && state.version !== shownDataVersion) {
+          await loadKpis();
+          if (activeTab === 'tab-charts') await loadChartsData();
+          if (activeTab === 'tab-low-stock') await loadLowStockData();
+        }
+        shownDataVersion = state.version;
+        renderSyncState(state);
+      }
+    } catch (e) {
+      console.warn('Data watch failed:', e);
+    }
+    setTimeout(watchDataChanges, 10000);
+  }
+
+  function renderSyncState(state) {
+    if (!elements.syncState) return;
+    const time = state.synced_at ? new Date(state.synced_at * 1000).toLocaleTimeString('ar-JO-u-nu-latn', { hour: '2-digit', minute: '2-digit' }) : '';
+    elements.syncState.classList.toggle('sync-error', Boolean(state.error));
+    elements.syncState.textContent = state.syncing ? 'بقرأ البيانات الجديدة...' : time ? `آخر تحديث ${time}` : '';
+    elements.syncState.title = state.error || 'البرنامج بيتابع بياناتك وبيحدّث الأرقام لحاله';
   }
 
   async function refreshAllData() {
@@ -2384,10 +2415,10 @@
       .map(r => `<option value="${escapeHtml(r.id)}" ${r.id === selected ? 'selected' : ''}>${escapeHtml(r.label)}</option>`).join('');
     elements.importReportBody.innerHTML = tables.map(t => `
       <div class="import-table">
-        <div class="import-table-title">${escapeHtml(t.name.replace(/_/g, ' '))} <span>${escapeHtml(t.kind_label)} · ${Number(t.rows).toLocaleString()} سطر</span></div>
+        <div class="import-table-title">${escapeHtml(t.name.replace(/_/g, ' '))} <span>${escapeHtml(t.kind_label)} · ${Number(t.rows).toLocaleString()} سطر${t.source ? ` · <bdi dir="ltr">${escapeHtml(t.source)}</bdi>` : ''}</span></div>
         ${(t.notes || []).map(n => `<div class="import-note">${escapeHtml(n)}</div>`).join('')}
         <div class="import-columns">
-          ${t.columns.map(c => `<label><span>${escapeHtml(c.original)}</span>
+          ${t.columns.map(c => `<label><span dir="auto" title="${escapeHtml(c.original)}">${escapeHtml(c.original.split('.').reverse().join(' · '))}</span>
             <select class="wizard-file-input select-compact" data-column="${escapeHtml(c.original)}" data-role="${escapeHtml(c.role)}">${options(c.role)}</select></label>`).join('')}
         </div>
       </div>`).join('');
@@ -2405,7 +2436,7 @@
       if (res && res.success) {
         await refreshAllData();
         await loadImportReport();
-        showToast('✅ انحفظت معاني الأعمدة وانقرأ الملف من جديد.', 'success');
+        showToast('✅ انحفظت معاني الأعمدة وانقرأت البيانات من جديد.', 'success');
       } else {
         showToast(`❌ ${(res && res.error) || 'ما قدرت أحفظ معاني الأعمدة'}`, 'error');
       }

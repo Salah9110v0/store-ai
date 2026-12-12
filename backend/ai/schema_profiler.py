@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.app_paths import get_default_profile_path
 
-PROFILE_VERSION = 3  # يتغير عند تغيير طريقة حساب المؤشرات حتى لا تُقرأ نسخة محفوظة قديمة
+PROFILE_VERSION = 4  # يتغير عند تغيير طريقة حساب المؤشرات حتى لا تُقرأ نسخة محفوظة قديمة
 
 
 def get_sql_dialect(db: Any) -> str:
@@ -188,15 +188,18 @@ class SchemaProfiler:
 
         source_signature = build_source_signature(self.db, current_mtime=current_mtime)
 
+        stamp, source_id = str(self.db.stamp_key()), build_source_signature(self.db)
+        known: Dict[str, Any] = {}
         if not force_refresh and os.path.exists(profile_cache_path):
             try:
                 with open(profile_cache_path, "r", encoding="utf-8") as f:
                     cached = json.load(f)
+                same_source = cached.get("version") == PROFILE_VERSION and cached.get("source_id") == source_id
+                if same_source:
+                    known = cached  # البيانات زادت لكن المصدر نفسه: العنوان والأسئلة تبقى، والأرقام تنحسب من جديد
                 if (
-                    cached.get("version") == PROFILE_VERSION
-                    and cached.get("source_signature") == source_signature
-                    and cached.get("source_file") == active_source
-                    and cached.get("mtime") == current_mtime
+                    same_source
+                    and cached.get("stamp") == stamp
                     and cached.get("kpi_cards")
                     and len(cached["kpi_cards"]) == 4
                 ):
@@ -236,8 +239,11 @@ class SchemaProfiler:
         heuristic_kpis = self._build_heuristic_kpis(tables_sorted, primary_tbl, detected_currency)
 
         ai_profile = None
-        llama = self._get_llama_fn()
-        if llama:
+        llama = None if known else self._get_llama_fn()
+        if known:
+            ai_profile = {"system_title": known.get("system_title"), "system_subtitle": known.get("system_subtitle"),
+                          "kpis": known.get("kpi_cards"), "suggested_questions": known.get("suggested_questions") or []}
+        elif llama:
             ai_profile = self._query_llm_profile(llama, tables, p_name, detected_currency)
 
         final_title = (ai_profile and ai_profile.get("system_title")) or heuristic_title
@@ -253,6 +259,8 @@ class SchemaProfiler:
             "system_title": final_title,
             "system_subtitle": final_sub,
             "version": PROFILE_VERSION,
+            "source_id": source_id,
+            "stamp": stamp,
             "source_file": active_source,
             "source_signature": source_signature,
             "currency_symbol": detected_currency,

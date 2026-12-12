@@ -98,7 +98,7 @@ class StoreAPIBridge:
     def reanalyze_database(self) -> Dict[str, Any]:
         """إعادة تشغيل استكشاف وتحليل قاعدة البيانات بالذكاء الاصطناعي فورياً"""
         try:
-            self.dc.check_and_sync_live_changes()
+            self.dc.reload()
             return self._mask_profile(self.ai.profile_database(force_refresh=True))
         except Exception as e:
             return {"error": str(e), "kpi_cards": [], "suggested_questions": []}
@@ -662,18 +662,7 @@ class StoreAPIBridge:
                 }
 
             probe = UniversalDataConnector.__new__(UniversalDataConnector)
-            probe.config_path = ""
-            probe.engine = None
-            probe.sqlite_conn = None
-            probe.last_file_mtime = 0
-            probe.cached_schema = ""
-            probe.temp_sqlite_db = None
-            probe.imported_tables = []
-            probe.config = {
-                "source_type": src_type,
-                "file_path": file_path,
-                "cloud_config": clean_cloud,
-            }
+            probe.reset_state(config={"source_type": src_type, "file_path": file_path, "cloud_config": clean_cloud})
             ok, msg = probe.connect()
             if not ok:
                 return {"success": False, "error": msg}
@@ -738,23 +727,40 @@ class StoreAPIBridge:
                 "error": f"فشل الاتصال بمصدر البيانات: {str(e)}"
             }
 
-    KIND_LABELS = {"sales": "مبيعات", "daily": "ملخص مبيعات يومي", "stock": "أصناف ومخزون", "items": "أصناف مأخوذة من المبيعات", "purchases": "مشتريات", "": "بيانات عامة"}
+    def get_data_state(self) -> Dict[str, Any]:
+        """تسأل عنها الشاشة كل كم ثانية: إذا زاد رقم النسخة معناه في بيانات جديدة"""
+        try:
+            self.dc.check_and_sync_live_changes()
+        except Exception as e:
+            self.dc.sync_error = str(e)
+        return self.dc.sync_state()
+
+    KIND_LABELS = {"sales": "مبيعات", "daily": "ملخص مبيعات يومي", "stock": "أصناف ومخزون", "items": "أصناف مأخوذة من المبيعات", "purchases": "مشتريات", "other": "بيانات إضافية", "": "بيانات عامة"}
 
     def get_import_report(self) -> Dict[str, Any]:
-        """كيف فهم البرنامج ملف Excel/CSV النشط: نوع كل جدول ومعنى كل عمود وما تم تنظيفه"""
-        tables = [{**t, "kind_label": self.KIND_LABELS.get(t["kind"], "")} for t in self.dc.imported_tables]
+        """كيف فهم البرنامج البيانات المربوطة: نوع كل جدول ومن وين انقرأ ومعنى كل عمود وما تم تنظيفه"""
+        source_of = {"sales": self.dc.sources.get("sales", ""), "purchases": self.dc.sources.get("purchases", "")}
+        if self.dc.sources.get("returns"):
+            source_of["sales"] += f" − {self.dc.sources['returns']}"
+        tables = [{**t, "kind_label": self.KIND_LABELS.get(t["kind"], ""), "source": source_of.get(t["kind"], "")} for t in self.dc.imported_tables if t["kind"] != "other"]
         is_file = self.dc.config.get("source_type") in ("excel", "csv")
-        return {"tables": tables if is_file else [], "roles": [{"id": k, "label": v} for k, v in ROLE_LABELS.items()]}
+        if not is_file:  # العمود المحسوب (مثل الصافي) ليس له عمود واحد بالقاعدة، فلا يمكن تغيير معناه
+            tables = [{**t, "columns": [c for c in t["columns"] if "." in c["original"] and "+" not in c["original"]]} for t in tables]
+        return {"tables": tables, "is_file": is_file, "roles": [{"id": k, "label": v} for k, v in ROLE_LABELS.items()]}
 
     def save_column_roles(self, roles: Dict[str, str]) -> Dict[str, Any]:
-        """حفظ تصحيح المستخدم لمعاني أعمدة الملف النشط وإعادة قراءته (المفتاح: اسم العمود كما هو في الملف)"""
+        """حفظ تصحيح المستخدم لمعاني أعمدة المصدر النشط وإعادة قراءته (المفتاح: اسم العمود كما هو في المصدر)"""
         path = self.dc.config.get("file_path", "")
-        if self.dc.config.get("source_type") not in ("excel", "csv") or not path:
-            return {"success": False, "error": "هذا الخيار لملفات Excel و CSV فقط."}
+        if not self.dc.imported_tables:
+            return {"success": False, "error": "البيانات المربوطة شكلها معروف للبرنامج، وما بتحتاج تصحيح."}
         if self.privacy.is_locked():  # otherwise a cost column could be renamed to a visible one
             return {"success": False, "error": "افتح وضع المدير برمز الـ PIN حتى تغيّر معاني الأعمدة."}
         clean = {str(k): str(v) for k, v in (roles or {}).items() if v in ROLE_LABELS}
-        key, saved = os.path.abspath(path), dict(self.dc.config.get("column_roles") or {})
+        is_file = self.dc.config.get("source_type") in ("excel", "csv")
+        if not is_file:  # ما تغيّر فقط، لأن نفس العمود قد يظهر بأكثر من جدول
+            now = {c["original"]: c["role"] for t in self.dc.imported_tables for c in t["columns"]}
+            clean = {**self.dc._column_roles(), **{k: v for k, v in clean.items() if now.get(k) != v}}
+        key, saved = self.dc.source_key(), dict(self.dc.config.get("column_roles") or {})
         before = dict(self.dc.config)
         self.dc.config = {**before, "column_roles": {**saved, key: clean}}
         result = self.update_data_source(before["source_type"], path, before.get("cloud_config"))

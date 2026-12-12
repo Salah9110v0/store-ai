@@ -3,11 +3,16 @@ import os
 import re
 import json
 import sqlite3
+import threading
+import time
 import pandas as pd
 from typing import Dict, Any, List, Tuple, Optional
 import sqlalchemy
 from sqlalchemy import create_engine, inspect, text
-from backend.table_importer import import_file
+from sqlalchemy.engine import URL
+from sqlalchemy.exc import OperationalError
+from backend.database_mapper import database_fingerprint, map_database
+from backend.table_importer import ImportedTable, import_file
 from backend.app_paths import get_app_root, get_cache_dir, get_default_config_path
 
 CONFIG_FILE = get_default_config_path()
@@ -69,21 +74,50 @@ class UniversalDataConnector:
     - استخراج المؤشرات والمخزون والنواقص تلقائياً لأي جدول مهما كان تصميمه
     - مراقبة التغيرات اللحظية في البيانات (Live Auto-Sync)
     """
+    SERVER_CHECK_SECONDS = 10  # كل كم ثانية يُسأل الخادم إذا تغيّرت بياناته
+    FILE_CHECK_SECONDS = 1
+    QUICK_SYNC_SECONDS = 4  # قراءة أطول من هيك تصير بالخلفية حتى ما يوقف البرنامج
+
     def __init__(self, config_path: Optional[str] = None):
-        self.config_path = config_path or get_default_config_path()
-        self.config: Dict[str, Any] = self.load_config()
-        self.engine = None
+        self.reset_state(config_path or get_default_config_path())
+        self.config = self.load_config()
+
+        # الاتصال الأولي بالمصدر المحفوظ
+        self.connect()
+
+    def reset_state(self, config_path: str = "", config: Optional[Dict[str, Any]] = None):
+        """الحالة الفارغة قبل أي اتصال"""
+        self.config_path = config_path
+        self.config: Dict[str, Any] = config or {}
+        self.engine = None  # ما تُنفَّذ عليه الأسئلة: المصدر نفسه أو النسخة المحلية المرتبة منه
+        self.source_engine = None  # قاعدة بيانات المستخدم، للقراءة فقط
         self.sqlite_conn = None
         self.last_file_mtime = 0
         self.cached_schema = ""
         self.temp_sqlite_db = None
         self.imported_tables: List[Dict[str, Any]] = []
-
-        # الاتصال الأولي بالمصدر المحفوظ
-        self.connect()
+        self.sources: Dict[str, str] = {}
+        self.data_version = 0  # يزيد كلما تغيّرت البيانات، وتعتمد عليه كل الحسابات المحفوظة
+        self.synced_at = 0.0
+        self.sync_error = ""
+        self._stamp: Any = None
+        self._used_tables: List[Any] = []
+        self._load_seconds = 0.0
+        self._checked_at = 0.0
+        self._lock = threading.RLock()
+        self._worker: Optional[threading.Thread] = None
 
     def close(self):
         """إغلاق كافة اتصالات قاعدة البيانات وتحرير أقفال الملفات بأمان"""
+        if self.source_engine is not None and self.source_engine is not self.engine:
+            try:
+                self.source_engine.dispose()
+            except Exception:
+                pass
+        self.source_engine = None
+        self._close_answers()
+
+    def _close_answers(self):
         if self.sqlite_conn:
             try:
                 self.sqlite_conn.close()
@@ -133,6 +167,13 @@ class UniversalDataConnector:
 
     def connect(self) -> Tuple[bool, str]:
         """إنشاء الاتصال بمصدر البيانات النشط مع الكشف التلقائي عن نوع الملف"""
+        started = time.time()
+        with self._lock:
+            result = self._connect()
+            self._load_seconds = time.time() - started
+            return result
+
+    def _connect(self) -> Tuple[bool, str]:
         source_type = self.config.get("source_type", "sqlite")
         path = self.config.get("file_path", "")
         
@@ -155,12 +196,8 @@ class UniversalDataConnector:
                     return False, "لم يتم تحديد مسار ملف SQLite."
                 if not os.path.exists(path):
                     return False, f"ملف قاعدة البيانات غير موجود: {path}"
-                self.close()
-                self.sqlite_conn = sqlite3.connect(path, check_same_thread=False)
-                self.sqlite_conn.row_factory = sqlite3.Row
-                self.engine = create_engine(f"sqlite:///{path.replace('\\', '/')}")
-                self.last_file_mtime = os.path.getmtime(path)
-                self.refresh_schema()
+                engine = self._sqlite_engine(path)
+                self._open_database(engine, path)
                 return True, "تم الاتصال بنجاح بملف SQLite المحلي."
 
             elif source_type in ["excel", "csv"]:
@@ -168,9 +205,10 @@ class UniversalDataConnector:
                     return False, f"الملف المحلي غير موجود: {path}"
                 
                 # إنشاء قاعدة بيانات SQLite مؤقتة نظيفة لتشغيل استعلامات SQL بسرعة فائقة
+                stamp = self._file_stamp(path)
                 self.load_tabular_file_into_sql(path, source_type)
-                self.last_file_mtime = os.path.getmtime(path)
-                self.refresh_schema()
+                self._stamp = stamp
+                self._after_load(path)
                 return True, f"تم تحميل ملف الـ {source_type.upper()} وتحويله لقاعدة بيانات نشطة بنجاح."
 
             elif source_type in ["sqlserver", "postgres", "mysql"]:
@@ -196,36 +234,151 @@ class UniversalDataConnector:
                     except Exception:
                         pass
 
-                    server_target = host
-                    if "localhost" in host.lower() and "\\" not in host:
-                        server_target = "localhost\\SQLEXPRESS"
+                    # "host\instance" يجد منفذه بنفسه، وغيره يتصل بالمنفذ المكتوب
+                    server_target = host if "\\" in host or not port or int(port) == 1433 else f"{host},{port}"
+                    if host.lower() in ("localhost", ".", "(local)", "127.0.0.1") and server_target == host:
+                        server_target = self._local_sql_server(driver, host)
 
                     if not user and not pwd:
                         odbc_conn_str = f"DRIVER={{{driver}}};SERVER={server_target};DATABASE={db};Trusted_Connection=yes;TrustServerCertificate=yes;"
                     else:
-                        odbc_conn_str = f"DRIVER={{{driver}}};SERVER={server_target};DATABASE={db};UID={user};PWD={pwd};TrustServerCertificate=yes;"
+                        odbc_conn_str = f"DRIVER={{{driver}}};SERVER={server_target};DATABASE={db};UID={user};PWD={{{str(pwd).replace('}', '}}')}}};TrustServerCertificate=yes;"
 
                     params = urllib.parse.quote_plus(odbc_conn_str)
                     conn_str = f"mssql+pyodbc:///?odbc_connect={params}"
                 elif source_type == "postgres":
                     port = port or 5432
-                    conn_str = f"postgresql+psycopg2://{user}:{pwd}@{host}:{port}/{db}"
+                    conn_str = URL.create("postgresql+psycopg2", user or None, pwd or None, host, int(port), db)
                 elif source_type == "mysql":
                     port = port or 3306
-                    conn_str = f"mysql+pymysql://{user}:{pwd}@{host}:{port}/{db}"
+                    conn_str = URL.create("mysql+pymysql", user or None, pwd or None, host, int(port), db, query={"charset": "utf8mb4"})
                 
-                self.engine = create_engine(conn_str)
+                engine = create_engine(conn_str, pool_pre_ping=True, pool_recycle=900)
                 # فحص الاتصال
-                with self.engine.connect() as test_conn:
+                with engine.connect() as test_conn:
                     test_conn.execute(text("SELECT 1"))
                 
-                self.refresh_schema()
+                self._open_database(engine)
                 return True, f"تم الاتصال بنجاح بخادم {source_type.upper()} على {host}."
 
         except Exception as e:
             return False, f"فشل الاتصال بمصدر البيانات: {str(e)}"
 
         return False, "نوع مصدر بيانات غير مدعوم."
+
+    @staticmethod
+    def _local_sql_server(driver: str, host: str) -> str:
+        """على نفس الجهاز: الخادم الافتراضي، أو نسخة Express إذا كانت هي المثبتة"""
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL") as key:
+                names = [winreg.EnumValue(key, i)[0] for i in range(winreg.QueryInfoKey(key)[1])]
+            if names and "MSSQLSERVER" not in names:
+                return f"{host}\\{'SQLEXPRESS' if 'SQLEXPRESS' in names else names[0]}"
+        except (ImportError, OSError):
+            pass
+        return host
+
+    @staticmethod
+    def _sqlite_engine(path: str, read_only: bool = True):
+        """قاعدة المستخدم تُفتح للقراءة فقط حتى لا يتأثر برنامجه"""
+        full = os.path.abspath(path).replace("\\", "/")
+        if read_only:
+            from urllib.parse import quote
+            engine = create_engine(f"sqlite:///file:{quote(full)}?mode=ro&uri=true")
+            try:
+                with engine.connect() as conn:
+                    conn.execute(text("SELECT name FROM sqlite_master LIMIT 1"))
+                return engine
+            except Exception:
+                engine.dispose()  # ملف WAL على قرص لا يسمح بالفتح للقراءة فقط
+        return create_engine(f"sqlite:///{full}")
+
+    def _open_database(self, engine, path: str = ""):
+        """يفهم قاعدة البيانات ويجهّز ما تُنفَّذ عليه الأسئلة: القاعدة نفسها إذا كان شكلها معروفاً، أو نسخة محلية مرتبة"""
+        stamp = self._file_stamp(path) if path else None
+        mapped = None
+        if not self._is_known_layout(engine):
+            try:
+                mapped = map_database(engine, self._column_roles())
+            except OperationalError:
+                raise  # القاعدة مقفولة أو مقطوعة الآن، وليست قاعدة غير مفهومة
+            except Exception as e:
+                print(f"[StoreAI] database map note: {type(e).__name__}: {e}")
+        self.close()
+        self.source_engine = engine
+        if mapped:
+            self._used_tables = mapped.used
+            self.sources = mapped.sources
+            self._publish(mapped.tables)
+        else:
+            self.engine, self._used_tables, self.imported_tables, self.sources = engine, [], [], {}
+            if path:
+                self.sqlite_conn = sqlite3.connect(path, check_same_thread=False)
+                self.sqlite_conn.row_factory = sqlite3.Row
+        self._stamp = stamp if path else database_fingerprint(engine, self._used_tables)
+        self._after_load(path)
+
+    @staticmethod
+    def _is_known_layout(engine) -> bool:
+        names = {t.lower() for t in inspect(engine).get_table_names()}
+        return {"sales", "sale_items", "products", "inventory", "branches"} <= names
+
+    def source_key(self) -> str:
+        """اسم ثابت للمصدر المربوط، تُحفظ تحته تصحيحات المستخدم لمعاني الأعمدة"""
+        path = self.config.get("file_path", "")
+        if self.config.get("source_type") in ("sqlserver", "postgres", "mysql"):
+            c = self.config.get("cloud_config") or {}
+            return f"{self.config['source_type']}://{c.get('host', '')}/{c.get('database', '')}"
+        return os.path.abspath(path) if path else ""
+
+    def _column_roles(self) -> Dict[str, str]:
+        return ((self.config or {}).get("column_roles") or {}).get(self.source_key()) or {}
+
+    @staticmethod
+    def _file_stamp(path: str) -> Any:
+        """يتغير مع أي حفظ، حتى لو كان البرنامج الثاني يكتب بملف WAL بجانب القاعدة"""
+        stamp = []
+        for p in (path, f"{path}-wal"):
+            try:
+                st = os.stat(p)
+                stamp.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                stamp.append(None)
+        return tuple(stamp)
+
+    def _after_load(self, path: str = ""):
+        self.last_file_mtime = os.path.getmtime(path) if path else 0
+        self.refresh_schema()
+        self.data_version += 1
+        self.synced_at = self._checked_at = time.time()
+        self.sync_error = ""
+
+    def _publish(self, tables: List[ImportedTable]):
+        """يكتب الجداول المرتبة بملف جديد ثم ينتقل إليه، فالأسئلة الجارية لا ترى نسخة ناقصة"""
+        key = hashlib.md5((self.source_key() or self.config_path or "probe").encode("utf-8")).hexdigest()[:12]
+        folder = get_cache_dir()
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"store_cache_{key}_{time.time_ns()}.db")
+        conn = sqlite3.connect(path)
+        for t in tables:
+            t.frame.to_sql(t.name, conn, if_exists="replace", index=False)
+        conn.commit()
+        conn.close()
+        self._close_answers()
+        self.temp_sqlite_db = path
+        self.imported_tables = [
+            {"name": t.name, "kind": t.kind, "rows": len(t.frame), "columns": t.columns, "notes": t.notes, "currency": t.currency} for t in tables
+        ]
+        self.sqlite_conn = sqlite3.connect(path, check_same_thread=False)
+        self.sqlite_conn.row_factory = sqlite3.Row
+        self.engine = self._sqlite_engine(path)
+        for old in os.listdir(folder):
+            if old.startswith(f"store_cache_{key}") and old != os.path.basename(path):
+                try:
+                    os.remove(os.path.join(folder, old))
+                except OSError:
+                    pass  # لسا مفتوحة لسؤال شغال، وتنحذف بالمرة الجاي
 
     def get_connection(self):
         """إرجاع اتصال مباشر متوافق مع pandas و sqlite"""
@@ -249,37 +402,19 @@ class UniversalDataConnector:
 
     def load_tabular_file_into_sql(self, file_path: str, file_type: str = "auto"):
         """تحويل ملفات Excel أو CSV تلقائياً إلى قاعدة بيانات SQLite معزولة داخل مجلد الكاش"""
-        abs_src = os.path.abspath(file_path)
         ext = os.path.splitext(file_path)[1].lower()
         is_csv = (ext == ".csv") or (file_type == "csv" and ext not in [".xlsx", ".xls"])
-        roles = ((self.config or {}).get("column_roles") or {}).get(abs_src) or {}
         # القراءة قبل إغلاق الاتصال الحالي: إذا الملف معطوب أو مفتوح ببرنامج ثاني تبقى البيانات السابقة شغالة
-        tables = import_file(file_path, is_csv, roles)
+        tables = import_file(file_path, is_csv, self._column_roles())
+        if self.source_engine is not None and self.source_engine is not self.engine:
+            self.source_engine.dispose()
+        self.source_engine, self.sources, self._used_tables = None, {}, []
+        self._publish(tables)
 
-        src_hash = hashlib.md5(abs_src.encode("utf-8")).hexdigest()[:12]
-        cache_db_path = os.path.join(get_cache_dir(), f"store_cache_{src_hash}.db")
-        self.close()
-        self.temp_sqlite_db = cache_db_path
-        if os.path.exists(cache_db_path):
-            try:
-                os.remove(cache_db_path)
-            except Exception:
-                pass
-
-        conn = sqlite3.connect(cache_db_path)
-        for old in [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]:
-            conn.execute(f"DROP TABLE [{old}]")
-        for t in tables:
-            t.frame.to_sql(t.name, conn, if_exists="replace", index=False)
-        conn.commit()
-        conn.close()
-        self.imported_tables = [
-            {"name": t.name, "kind": t.kind, "rows": len(t.frame), "columns": t.columns, "notes": t.notes, "currency": t.currency} for t in tables
-        ]
-
-        self.sqlite_conn = sqlite3.connect(cache_db_path, check_same_thread=False)
-        self.sqlite_conn.row_factory = sqlite3.Row
-        self.engine = create_engine(f"sqlite:///{cache_db_path.replace('\\', '/')}")
+    def analysis_tables(self) -> List[str]:
+        """الجداول التي تُحسب منها المبيعات والمخزون: المعروفة بعد الترتيب، أو كل الجداول"""
+        known = [t["name"] for kind in ("sales", "daily", "stock", "items") for t in getattr(self, "imported_tables", []) if t["kind"] == kind]
+        return known or inspect(self.engine).get_table_names()
 
     def _import_kind(self, table: str) -> str:
         return next((t["kind"] for t in getattr(self, "imported_tables", []) if t["name"] == table), "")
@@ -301,20 +436,64 @@ class UniversalDataConnector:
         """جدول مشتريات أو مصاريف: حركات وليست مخزوناً ولا مبيعات"""
         return self._import_kind(table) == "purchases"
 
-    def check_and_sync_live_changes(self):
+    def check_and_sync_live_changes(self) -> bool:
+        """يفحص إذا تغيّرت البيانات عند المستخدم (بيع جديد، بضاعة جديدة، ملف جديد) ويعيد قراءتها.
+
+        القراءة السريعة تتم قبل الجواب. إذا كانت البيانات كبيرة تتم بالخلفية ويبقى الجواب على آخر نسخة جاهزة.
         """
-        ميزة التأقلم الحي مع تغير البيانات:
-        تفحص إذا طرأ أي تعديل أو حفظ في الملف وتقوم بإعادة القراءة فوراً
-        """
-        source_type = self.config.get("source_type", "sqlite")
-        if source_type in ["sqlite", "excel", "csv"]:
-            path = self.config.get("file_path", "")
-            if os.path.exists(path):
-                current_mtime = os.path.getmtime(path)
-                if current_mtime > self.last_file_mtime:
-                    print(f"🔄 تم رصد تحديث في ملف البيانات: {path} - جاري إعادة المزامنة الحية...")
-                    self.connect()
-                    self.last_file_mtime = current_mtime
+        if self.engine is None or (self._worker and self._worker.is_alive()):
+            return False
+        is_server = self.config.get("source_type") in ("sqlserver", "postgres", "mysql")
+        if time.time() - self._checked_at < (self.SERVER_CHECK_SECONDS if is_server else self.FILE_CHECK_SECONDS):
+            return False
+        with self._lock:
+            self._checked_at = time.time()
+            stamp = self._source_stamp()
+            if stamp is None or stamp == self._stamp:
+                return False
+            if not self._used_tables and not self.imported_tables:  # الأسئلة تُنفَّذ على المصدر مباشرة
+                self._stamp = stamp
+                self._after_load(self.config.get("file_path", "") if not is_server else "")
+                return True
+            if self._load_seconds > self.QUICK_SYNC_SECONDS:
+                self._worker = threading.Thread(target=self._reload, daemon=True)
+                self._worker.start()
+                return False
+            return self._reload()
+
+    def reload(self) -> bool:
+        """قراءة كاملة من جديد بطلب من المستخدم"""
+        return self._reload()
+
+    def _source_stamp(self) -> Any:
+        """بصمة البيانات الحالية. None إذا المصدر غير متاح الآن (الملف ينحفظ، أو الشبكة مقطوعة)"""
+        path = self.config.get("file_path", "")
+        if self.config.get("source_type") in ("sqlserver", "postgres", "mysql"):
+            try:
+                return database_fingerprint(self.source_engine, self._used_tables)
+            except Exception as e:
+                self.sync_error = f"ما قدرت أوصل لقاعدة البيانات: {type(e).__name__}"
+                return None
+        return self._file_stamp(path) if path and os.path.exists(path) else None
+
+    def _reload(self) -> bool:
+        ok, message = self.connect()
+        if not ok:
+            self.sync_error = message  # تبقى آخر نسخة صحيحة، والمحاولة تتكرر بالفحص الجاي
+        return ok
+
+    def sync_state(self) -> Dict[str, Any]:
+        """رقم نسخة البيانات ووقتها، لتعرف الشاشة متى تحدّث نفسها"""
+        return {
+            "version": self.data_version,
+            "synced_at": self.synced_at,
+            "syncing": bool(self._worker and self._worker.is_alive()),
+            "error": self.sync_error,
+        }
+
+    def stamp_key(self) -> str:
+        """بصمة قصيرة للبيانات الحالية، تصلح لمعرفة إذا كان شيء محفوظ بالقرص لسا صحيحاً"""
+        return hashlib.md5(repr(self._stamp).encode("utf-8")).hexdigest()
 
     def refresh_schema(self):
         """
@@ -424,14 +603,18 @@ class UniversalDataConnector:
                 elif re.match(r'^SELECT\b', base, re.IGNORECASE):
                     clean_query = re.sub(r'^SELECT\b', f'SELECT TOP {limit_num}', base, count=1, flags=re.IGNORECASE)
 
-        try:
-            with self.engine.connect() as conn:
-                res = conn.execute(text(clean_query))
-                columns = list(res.keys())
-                rows = [dict(row._mapping) for row in res.fetchall()]
-                return columns, rows, ""
-        except Exception as e:
-            return [], [], f"خطأ في تنفيذ استعلام SQL: {str(e)}"
+        for attempt in range(2):
+            engine = self.engine
+            try:
+                with engine.connect() as conn:
+                    res = conn.execute(text(re.sub(r"(?<!:):(?=\w)", r"\\:", clean_query)))
+                    columns = list(res.keys())
+                    rows = [dict(row._mapping) for row in res.fetchall()]
+                    return columns, rows, ""
+            except Exception as e:
+                if attempt or engine is self.engine:  # إذا تبدّلت النسخة أثناء السؤال نعيده على الجديدة
+                    return [], [], f"خطأ في تنفيذ استعلام SQL: {str(e)}"
+        return [], [], "لا يوجد اتصال نشط بقاعدة البيانات حالياً."
 
     def get_low_stock_threshold_rule(self, col_names: List[str], qty_col: str) -> str:
         """توحيد قاعدة حد النواقص بين المحادثة ولوحة المؤشرات وتبويب النواقص"""
@@ -499,14 +682,14 @@ class UniversalDataConnector:
         # 2. التكيف التلقائي مع أي جدول مخزون يحتوي على عمود كمية/رصيد (Dynamic Schema)
         try:
             inspector = inspect(self.engine)
-            table_names = inspector.get_table_names()
+            table_names = self.analysis_tables()
             for t in table_names:
                 cols = inspector.get_columns(t)
                 col_names = [c["name"] for c in cols]
 
                 # تخطي جداول الفواتير والطلبيات لأنها حركات بيع وليست أرصدة مستودع
                 is_orders_tbl = any(k in t.lower() for k in ["order", "sale", "invoice", "طلب", "بيع", "فاتورة"]) or any(k in c.lower() for c in col_names for k in ["order_id", "sale_id", "invoice_id"])
-                if is_orders_tbl or self.is_movement_table(t):
+                if is_orders_tbl or self._import_kind(t) in ("sales", "daily", "purchases", "items", "other"):
                     continue
 
                 qty_col = next((c for c in col_names if any(k in c.lower() for k in ["stock", "quantity", "qty", "كمية", "مخزون", "الرصيد"])), None)
@@ -626,7 +809,7 @@ class UniversalDataConnector:
         """Units sold per item and per (item, branch) over the recorded sales period; empty when it cannot be computed."""
         try:
             inspector = inspect(self.engine)
-            table_names = inspector.get_table_names()
+            table_names = self.analysis_tables() if not self._is_known_layout(self.engine) else inspector.get_table_names()
         except Exception:
             return {}
         lower_map = {t.lower(): t for t in table_names}
@@ -704,7 +887,7 @@ class UniversalDataConnector:
 
         try:
             inspector = inspect(self.engine)
-            table_names = inspector.get_table_names()
+            table_names = self.analysis_tables()
 
             with self.engine.connect() as conn:
                 # 1. فحص الإيرادات والفواتير / المبيعات
