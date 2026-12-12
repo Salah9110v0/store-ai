@@ -20,13 +20,13 @@ from backend.app_paths import configure_utf8_streams
 configure_utf8_streams()
 
 def ensure_ai_engine():
-    """التحقق التلقائي من توفر نموذج Qwen 2.5 (3B) المدمج أو خادم Ollama المحلي"""
-    models_dir = os.path.join(current_dir, "models")
-    if os.path.exists(models_dir):
-        gguf_files = [f for f in os.listdir(models_dir) if f.endswith(".gguf") and os.path.getsize(os.path.join(models_dir, f)) > 1000000]
-        if gguf_files:
-            print(f"🟢 محرك الذكاء الاصطناعي المدمج جاهز: {gguf_files[0]} عبر Llama-CPP (بدون Ollama).")
-            return
+    """التحقق التلقائي من توفر نموذج Qwen 3 (4B) المدمج أو خادم Ollama المحلي"""
+    from backend.ai.llm_runtime import LLMRuntime
+
+    model_path = LLMRuntime().model_path
+    if model_path:
+        print(f"🟢 محرك الذكاء الاصطناعي المدمج جاهز: {os.path.basename(model_path)} عبر Llama-CPP (بدون Ollama).")
+        return
 
     # إذا لم يكن ملف GGUF موجوداً، يتم فحص Ollama كخيار بديل
     try:

@@ -1,0 +1,122 @@
+[
+ {
+  "dataset": "pc_store",
+  "question": "شو أكثر منتج بيشتروه الأفراد؟",
+  "check": "top1",
+  "truth_sql": "SELECT p.product_name FROM sale_items si JOIN sales s USING(sale_id) JOIN customers c USING(customer_id) JOIN products p USING(product_id) WHERE c.customer_type='فردي' GROUP BY p.product_id ORDER BY SUM(si.quantity) DESC LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم زبون عنا رقمه بيبدأ ب 079؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM customers WHERE phone LIKE '079%'"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو أكثر قسم عملنا عليه ربح بشهر 10؟",
+  "check": "top1",
+  "truth_sql": "SELECT cat.category_name FROM sale_items si JOIN sales s USING(sale_id) JOIN products p USING(product_id) JOIN categories cat USING(category_id) WHERE substr(s.sale_date,1,7)='2026-10' GROUP BY 1 ORDER BY SUM(si.subtotal-p.cost_price*si.quantity) DESC LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم صنف تحت الحد الأدنى بفرع العقبة؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM inventory WHERE branch_id=2 AND quantity<min_reorder_level"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "مين اشترى آخر مرة من فرع إربد؟",
+  "check": "top1",
+  "truth_sql": "SELECT c.customer_name FROM sales s JOIN customers c USING(customer_id) JOIN branches b USING(branch_id) WHERE b.branch_name='فرع إربد' ORDER BY s.sale_date DESC LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم نسبة الفواتير اللي اندفعت كاش؟",
+  "check": "scalar",
+  "truth_sql": "SELECT 100.0*SUM(payment_method='كاش')/COUNT(*) FROM sales"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو متوسط عدد القطع بالفاتورة؟",
+  "check": "scalar",
+  "truth_sql": "SELECT 1.0*SUM(quantity)/COUNT(DISTINCT sale_id) FROM sale_items"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم كرت شاشة بذاكرة 16GB عنا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM products WHERE category_id=1 AND (product_name LIKE '%16GB%')"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم مرة اشترى طارق الحنيطي من عنا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM sales s JOIN customers c USING(customer_id) WHERE c.customer_name='طارق الحنيطي'"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو أغلى فاتورة بشهر 10؟",
+  "check": "top1",
+  "truth_sql": "SELECT invoice_number FROM sales WHERE substr(sale_date,1,7)='2026-10' ORDER BY net_amount DESC LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم فاتورة عملنا بين الساعة 6 و 9 المسا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM sales WHERE CAST(substr(sale_date,12,2) AS INT) BETWEEN 18 AND 20"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو الصنف اللي ما انباع منه كثير بإربد؟",
+  "check": "top1",
+  "truth_sql": "SELECT p.product_name FROM sale_items si JOIN sales s USING(sale_id) JOIN products p USING(product_id) JOIN branches b USING(branch_id) WHERE b.branch_name='فرع إربد' GROUP BY p.product_id ORDER BY SUM(si.quantity) LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم مبيعات ASUS بفرع الجاردنز؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM(si.subtotal) FROM sale_items si JOIN sales s USING(sale_id) JOIN products p USING(product_id) JOIN branches b USING(branch_id) WHERE p.brand='ASUS' AND b.branch_name LIKE '%الجاردنز%'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم سعر أغلى جاكيت؟",
+  "check": "scalar",
+  "truth_sql": "SELECT MAX([سعر_البيع]) FROM [قائمة_الملابس_والمخزون] WHERE [اسم_الموديل] LIKE '%جاكيت%'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم فاتورة فوق 100 دينار؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM (SELECT [رقم_الفاتورة] FROM [سجل_فواتير_المبيعات] GROUP BY 1 HAVING SUM([إجمالي_المبلغ])>100)"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "أي لون بنطلون بنبيع منه أكثر؟",
+  "check": "top1",
+  "truth_sql": "SELECT a.c FROM [سجل_فواتير_المبيعات] v JOIN (SELECT [كود_القطعة] k, MAX([اللون]) c FROM [قائمة_الملابس_والمخزون] GROUP BY 1) a ON a.k=v.[كود_القطعة] WHERE v.[اسم_الموديل] LIKE '%بنطلون%' GROUP BY 1 ORDER BY SUM(v.[الكمية]) DESC LIMIT 1"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم بعنا أحذية أطفال؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM([الكمية]) FROM [سجل_فواتير_المبيعات] WHERE [التصنيف]='أحذية أطفال'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم موديل عنا منه أقل من 5 قطع؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM [قائمة_الملابس_والمخزون] WHERE [الكمية_المتوفرة]<5"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "شو متوسط سعر القطعة بالقسم النسائي؟",
+  "check": "scalar",
+  "truth_sql": "SELECT AVG([سعر_البيع]) FROM [قائمة_الملابس_والمخزون] WHERE [القسم]='نسائي'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "مبيعات آخر 10 أيام بفرع العبدلي",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM([إجمالي_المبلغ]) FROM [سجل_فواتير_المبيعات] WHERE [الفرع] LIKE '%العبدلي%' AND date([تاريخ_البيع])>(SELECT date(MAX([تاريخ_البيع]),'-10 day') FROM [سجل_فواتير_المبيعات])"
+ }
+]

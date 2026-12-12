@@ -482,7 +482,7 @@ class StoreAPIBridge:
         }
 
     def generate_custom_chart(self, prompt: str) -> Dict[str, Any]:
-        """توليد رسم بياني تفاعلي ومقارنة ذكية حسب طلب المستخدم عبر Qwen 2.5"""
+        """توليد رسم بياني تفاعلي ومقارنة ذكية حسب طلب المستخدم عبر Qwen 3"""
         try:
             chart = self.ai.generate_custom_chart(prompt)
             if self.privacy.is_locked() and chart.get("success") and self._reads_locked_data(chart.get("sql", ""), [chart.get("metric_name", "")]):

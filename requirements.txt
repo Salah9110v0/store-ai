@@ -11,3 +11,4 @@ python-bidi>=0.4.2
 fpdf2>=2.9.0
 uharfbuzz>=0.57.0
 pytest>=8.0.0
+hypothesis>=6.100.0

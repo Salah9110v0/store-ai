@@ -186,11 +186,14 @@ class StoreAIEngine:
                 isinstance(v, (int, float, Decimal)) for row in r for v in row.values()))
 
         def unusable(r, q) -> bool:
-            return SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or not self.metrics.literals_match(q, asked)
+            return SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(self.metrics.model_sql_problem(q, prompt, asked))
 
         if error or unusable(rows, sql):
+            problem = self.metrics.model_sql_problem(sql, prompt, asked)
             if error:
                 feedback = error
+            elif problem:
+                feedback = problem
             elif rows and not_one_number(rows):
                 feedback = "The question asks for ONE number. Return exactly one row with one aggregate (COUNT, SUM or AVG) and no GROUP BY."
             else:
@@ -203,7 +206,7 @@ class StoreAIEngine:
                 r_cols, r_rows, r_err = self.db.execute_query(retry_sql)
                 if not r_err and (error or not unusable(r_rows, retry_sql)):
                     sql, columns, rows, error = retry_sql, r_cols, r_rows, r_err
-        if error or not_one_number(rows) or not self.metrics.literals_match(sql, asked) or not any(v is not None for row in rows for v in row.values()):
+        if error or not_one_number(rows) or self.metrics.model_sql_problem(sql, prompt, asked) or not any(v is not None for row in rows for v in row.values()):
             return sql, [], [], True
         return sql, columns, rows, True
 
@@ -243,7 +246,8 @@ class StoreAIEngine:
         if note:
             return self.formatter.format_no_answer(user_prompt, note=note)
         sql, scenario, columns, rows, source = "", "custom_dynamic", [], [], "rules"
-        fixed_report = any(intent[k] for k in ("is_low_stock", "is_category_price", "is_full_inv")) or SQLBuilder.wants_inventory(resolved_prompt)
+        fixed_report = any(intent[k] for k in ("is_low_stock", "is_category_price", "is_full_inv")) or (
+            SQLBuilder.wants_inventory(resolved_prompt) and not asks_for_one_number(resolved_prompt))
         if not fixed_report and self.metrics.is_off_topic(resolved_prompt):
             return self.formatter.format_no_answer(user_prompt, note="ما فهمت شو المطلوب من بيانات المحل، فما رح أخمّن.")
         if fixed_report:
@@ -257,6 +261,9 @@ class StoreAIEngine:
             sql, scenario, columns, rows = self._run_rules(resolved_prompt)
             source = "rules"
         if not rows:
+            unknown = self.metrics.unknown_words(user_prompt)
+            if unknown and model_ran:
+                return self.formatter.format_no_answer(user_prompt, note=f"ما قدرت أربط \"{' '.join(unknown[:3])}\" بأي معلومة في بياناتك، فما رح أخمّن.")
             return self.formatter.format_no_answer(user_prompt, sql, searched=model_ran and bool(sql))
         return self.formatter.format_report(
             user_prompt=user_prompt,

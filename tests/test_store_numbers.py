@@ -9,6 +9,7 @@ import sqlite3
 
 import pytest
 
+from backend.ai.llm_runtime import LLMRuntime
 from backend.ai_engine import StoreAIEngine
 from backend.api_bridge import StoreAPIBridge
 from backend.commercial.security import PrivacyPinManager
@@ -195,3 +196,83 @@ def test_sensitive_sql_detection(sql, sensitive):
 ])
 def test_read_only_guard(sql, allowed):
     assert bool(validate_read_only_sql(sql)[0]) is allowed
+
+
+JOIN_CUSTOMERS = "FROM sales s JOIN customers c USING(customer_id)"
+
+
+@pytest.mark.parametrize("question, sql", [
+    ("مبيعاتنا لزباين عمان قديش؟", f"SELECT SUM(s.net_amount) {JOIN_CUSTOMERS} WHERE c.city = 'عمان'"),
+    ("كم اشترت الشركات من عنا؟", f"SELECT SUM(s.net_amount) {JOIN_CUSTOMERS} WHERE c.customer_type = 'شركات وصالات'"),
+    ("كم فاتورة ما عليها خصم؟", "SELECT COUNT(*) FROM sales WHERE discount = 0"),
+    ("كم فاتورة عليها خصم؟", "SELECT COUNT(*) FROM sales WHERE discount > 0"),
+    ("كم ماركة عنا؟", "SELECT COUNT(DISTINCT brand) FROM products"),
+    ("قديش قيمة البضاعة بسعر البيع؟", "SELECT SUM(i.quantity * p.selling_price) FROM inventory i JOIN products p USING(product_id)"),
+    ("كم زبون عمل أكثر من 40 فاتورة؟", "SELECT COUNT(*) FROM (SELECT 1 FROM sales GROUP BY customer_id HAVING COUNT(*) > 40)"),
+    ("كم زبون رجع اشترى أكثر من مرة؟", "SELECT COUNT(*) FROM (SELECT 1 FROM sales GROUP BY customer_id HAVING COUNT(*) > 1)"),
+    ("كم زبون ما اشترى بشهر 11؟", "SELECT COUNT(*) FROM customers WHERE customer_id NOT IN (SELECT customer_id FROM sales WHERE sale_date LIKE '2026-11%')"),
+    ("شو متوسط عدد القطع بالفاتورة؟", "SELECT SUM(quantity) * 1.0 / COUNT(DISTINCT sale_id) FROM sale_items"),
+    ("شو متوسط سعر المعالجات عنا؟", "SELECT AVG(selling_price) FROM products WHERE category_id = 2"),
+    ("كم نسبة الفواتير اللي اندفعت كاش؟", "SELECT SUM(payment_method = 'كاش') * 100.0 / COUNT(*) FROM sales"),
+    ("شو أكبر خصم عملناه على فاتورة وحدة؟", "SELECT MAX(discount) FROM sales"),
+    ("كم فاتورة عليها خصم أكثر من 100؟", "SELECT COUNT(*) FROM sales WHERE discount > 100"),
+    ("متوسط عدد الفواتير باليوم", "SELECT ROUND(COUNT(*) * 1.0 / COUNT(DISTINCT substr(sale_date, 1, 10)), 2) FROM sales"),
+    ("كيف كانت مبيعاتنا بالصيف، شهر 7؟", "SELECT SUM(net_amount) FROM sales WHERE sale_date LIKE '2026-07%'"),
+])
+def test_questions_once_misread(engine, question, sql):
+    report = engine.process_manager_request(question)
+    assert report["answered_by"] == "metric"
+    assert first_value(report) == pytest.approx(truth(sql)[0][0], abs=0.01)
+
+
+@pytest.mark.parametrize("question", [
+    "كم زبون اشترى أكثر من منتج؟",
+    "كم زبون ما رجع اشترى من عنا؟",
+    "كم كرت شاشة بذاكرة 16GB عنا؟",
+    "كم لون عنا؟",
+])
+def test_metrics_leave_unclear_questions_to_the_model(engine, question):
+    assert engine.metrics.answer(question) is None
+
+
+def test_best_margin_per_piece(engine):
+    report = engine.process_manager_request("شو الصنف اللي بنربح فيه أكثر بالقطعة الوحدة؟")
+    best = truth("SELECT product_name FROM products ORDER BY selling_price - cost_price DESC LIMIT 1")[0][0]
+    assert report["data"][0]["product_name"] == best
+
+
+def test_sizes_and_colours_of_a_clothes_sheet(tmp_path, monkeypatch):
+    monkeypatch.setenv("STORE_AI_DATA_DIR", str(tmp_path))
+    cfg = tmp_path / "source.json"
+    cfg.write_text(json.dumps({"source_type": "excel", "file_path": os.path.join(ROOT_DIR, "data", "demo_store.xlsx")}), encoding="utf-8")
+    dc = UniversalDataConnector(config_path=str(cfg))
+    try:
+        ai = StoreAIEngine(dc)
+        ai._get_llama = lambda: None
+        assert first_value(ai.process_manager_request("كم لون عنا؟")) == 27
+        assert first_value(ai.process_manager_request("كم تصنيف عنا بالقسم الرجالي؟")) == 9
+        assert ai.process_manager_request("شو أكثر مقاس موجود بالمخزون؟")["data"][0]["المقاس"] == "M"
+        assert ai.process_manager_request("شو أكثر مقاس مبيعاً؟")["data"][0]["المقاس"] == "M"
+    finally:
+        dc.close()
+
+
+@pytest.mark.parametrize("model, sent, shown", [
+    ("qwen3-4b.gguf", "سؤال /no_think", "SELECT 1"),
+    ("qwen2.5-3b.gguf", "سؤال", "<think>\n\n</think>\n\nSELECT 1"),
+])
+def test_qwen3_answers_without_reasoning_text(model, sent, shown):
+    seen = {}
+
+    class FakeLlama:
+        def create_chat_completion(self, **kwargs):
+            seen.update(kwargs)
+            return {"choices": [{"message": {"content": "<think>\n\n</think>\n\nSELECT 1"}}]}
+
+    runtime = LLMRuntime()
+    runtime.model_path = model
+    messages = [{"role": "user", "content": "سؤال"}]
+    reply = runtime.safe_chat_completion(FakeLlama(), messages=messages)
+    assert seen["messages"][0]["content"] == sent
+    assert reply["choices"][0]["message"]["content"] == shown
+    assert messages[0]["content"] == "سؤال"

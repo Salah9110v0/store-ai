@@ -1,0 +1,104 @@
+[
+ {
+  "dataset": "pc_store",
+  "question": "قديش دخلنا من الفيزا السنة الماضية؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM(net_amount) FROM sales WHERE payment_method LIKE 'فيزا%' AND sale_date LIKE '2025%'"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "مين الزبون اللي اشترى منا أكثر إشي بالصيف؟",
+  "check": "top1",
+  "truth_sql": "SELECT c.customer_name FROM sales s JOIN customers c USING(customer_id) WHERE sale_date>='2026-06-01' AND sale_date<'2026-09-01' GROUP BY 1 ORDER BY SUM(s.net_amount) DESC LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم كرت شاشة انباع بفرع إربد من أول السنة؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM(si.quantity) FROM sale_items si JOIN sales s USING(sale_id) JOIN products p USING(product_id) WHERE p.category_id=1 AND s.branch_id=3 AND s.sale_date>='2026-01-01'"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "أي شهر كان أضعف شهر بالمبيعات؟",
+  "check": "top1",
+  "truth_sql": "SELECT substr(sale_date,1,7) FROM sales GROUP BY 1 ORDER BY SUM(net_amount) LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم زبون جديد إجانا هالشهر؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM (SELECT customer_id FROM sales GROUP BY 1 HAVING MIN(sale_date)>='2026-11-01')"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو الأصناف اللي رح تخلص قريب بفرع العقبة؟",
+  "check": "rowcount",
+  "truth_sql": "SELECT COUNT(*) FROM inventory WHERE branch_id=2 AND quantity<=min_reorder_level"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم بيشكل الكاش من مبيعاتنا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM(CASE WHEN payment_method='كاش' THEN net_amount END)*100.0/SUM(net_amount) FROM sales"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "قديش صرف مقهى فيرتشوال ريالتيز عنا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM(s.net_amount) FROM sales s JOIN customers c USING(customer_id) WHERE c.customer_name LIKE '%فيرتشوال%'"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم فاتورة بتطلع عنا بيوم الخميس عادة؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*)*1.0/COUNT(DISTINCT substr(sale_date,1,10)) FROM sales WHERE strftime('%w',sale_date)='4'"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو أكثر ماركة بتربحنا غير سوني؟",
+  "check": "top1",
+  "truth_sql": "SELECT p.brand FROM sale_items si JOIN products p USING(product_id) WHERE p.brand<>'Sony' GROUP BY 1 ORDER BY SUM(si.subtotal-p.cost_price*si.quantity) DESC LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم مرة اشترى مننا أكثر زبون؟",
+  "check": "scalar",
+  "truth_sql": "SELECT MAX(n) FROM (SELECT COUNT(*) n FROM sales GROUP BY customer_id)"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "هل مبيعات شهر 10 أحسن من شهر 9؟",
+  "check": "table",
+  "truth_sql": "SELECT '2026-09',(SELECT SUM(net_amount) FROM sales WHERE sale_date LIKE '2026-09%') UNION ALL SELECT '2026-10',(SELECT SUM(net_amount) FROM sales WHERE sale_date LIKE '2026-10%')"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم بعنا أحذية بالعقبة بآخر شهرين؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM([الكمية]) FROM [سجل_فواتير_المبيعات] WHERE [الفرع] LIKE 'العقبة%' AND [التصنيف] LIKE '%أحذية%' AND [تاريخ_البيع]>='2026-09-18'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم قطعة لونها أسود عنا بالمخزون؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM([الكمية_المتوفرة]) FROM [قائمة_الملابس_والمخزون] WHERE [اللون]='أسود'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "قديش قيمة البضاعة اللي عنا بالعبدلي؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM([الكمية_المتوفرة]*[سعر_التكلفة]) FROM [قائمة_الملابس_والمخزون] WHERE [الفرع] LIKE '%العبدلي%'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "متوسط سعر القميص قديش؟",
+  "check": "scalar",
+  "truth_sql": "SELECT AVG([سعر_البيع]) FROM [قائمة_الملابس_والمخزون] WHERE [التصنيف] LIKE '%قمصان%' OR [اسم_الموديل] LIKE '%قميص%'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "شو الصنف اللي انباع منه أقل إشي بشهر 10؟",
+  "check": "top1",
+  "truth_sql": "SELECT [اسم_الموديل] FROM [سجل_فواتير_المبيعات] WHERE [تاريخ_البيع] LIKE '2026-10%' GROUP BY 1 ORDER BY SUM([الكمية]) LIMIT 1"
+ }
+]

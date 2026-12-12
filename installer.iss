@@ -33,8 +33,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; Base Application binaries, Web UI & embedded demo dataset
 Source: "dist\StoreAI\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Offline AI Model (Qwen 2.5 3B GGUF)
-Source: "models\qwen2.5-3b.gguf"; DestDir: "{app}\models"; Flags: ignoreversion uninsneveruninstall
+; Offline AI Model (Qwen 3 4B GGUF)
+Source: "models\qwen3-4b.gguf"; DestDir: "{app}\models"; Flags: ignoreversion uninsneveruninstall
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\web_ui\assets\app_icon.ico"

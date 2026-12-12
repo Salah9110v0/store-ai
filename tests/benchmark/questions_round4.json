@@ -1,0 +1,122 @@
+[
+ {
+  "dataset": "pc_store",
+  "question": "كم زبون ما اشترى ولا مرة بشهر 11؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM customers WHERE customer_id NOT IN (SELECT customer_id FROM sales WHERE substr(sale_date,1,7)='2026-11' AND customer_id IS NOT NULL)"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم فاتورة ما عليها خصم؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM sales WHERE discount=0"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو أكبر خصم عملناه على فاتورة وحدة؟",
+  "check": "scalar",
+  "truth_sql": "SELECT MAX(discount) FROM sales"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم ماركة عنا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(DISTINCT brand) FROM products"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم منتج كفالته أكثر من سنتين؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM products WHERE warranty_months>24"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو متوسط سعر المعالجات عنا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT AVG(selling_price) FROM products WHERE category_id=2"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "قديش قيمة البضاعة اللي بالمخزن بسعر البيع؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM(i.quantity*p.selling_price) FROM inventory i JOIN products p USING(product_id)"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم زبون عمل أكثر من 40 فاتورة؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM (SELECT customer_id FROM sales WHERE customer_id IS NOT NULL GROUP BY customer_id HAVING COUNT(*)>40)"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم فاتورة دفعوها كاش بشهر 9؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM sales WHERE payment_method='كاش' AND substr(sale_date,1,7)='2026-09'"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "مبيعاتنا لزباين عمان قديش؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM(s.net_amount) FROM sales s JOIN customers c USING(customer_id) WHERE c.city='عمان'"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم اشترت الشركات من عنا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM(s.net_amount) FROM sales s JOIN customers c USING(customer_id) WHERE c.customer_type='شركات وصالات'"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو الصنف اللي بنربح فيه أكثر بالقطعة الوحدة؟",
+  "check": "top1",
+  "truth_sql": "SELECT product_name FROM products ORDER BY selling_price-cost_price DESC LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "شو أكثر منتج موجود منه كمية بالمخزون؟",
+  "check": "top1",
+  "truth_sql": "SELECT p.product_name FROM inventory i JOIN products p USING(product_id) GROUP BY p.product_id ORDER BY SUM(i.quantity) DESC LIMIT 1"
+ },
+ {
+  "dataset": "pc_store",
+  "question": "كم منتج سعره بين 100 و 300 دينار؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM products WHERE selling_price BETWEEN 100 AND 300"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم موديل سعره أقل من 10 دنانير؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(DISTINCT [اسم_الموديل]) FROM [قائمة_الملابس_والمخزون] WHERE [سعر_البيع]<10"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم قطعة حمراء بعنا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT SUM([الكمية]) FROM [سجل_فواتير_المبيعات] WHERE [اسم_الموديل] LIKE '%أحمر%'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "شو أغلى قطعة نسائية عنا؟",
+  "check": "scalar",
+  "truth_sql": "SELECT MAX([سعر_البيع]) FROM [قائمة_الملابس_والمخزون] WHERE [القسم]='نسائي'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم موديل خلص من المخزون؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(*) FROM [قائمة_الملابس_والمخزون] WHERE [الكمية_المتوفرة]=0"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "كم تصنيف عنا بالقسم الرجالي؟",
+  "check": "scalar",
+  "truth_sql": "SELECT COUNT(DISTINCT [التصنيف]) FROM [قائمة_الملابس_والمخزون] WHERE [القسم]='رجالي'"
+ },
+ {
+  "dataset": "demo_store",
+  "question": "شو أكثر مقاس موجود بالمخزون؟",
+  "check": "top1",
+  "truth_sql": "SELECT [المقاس] FROM [قائمة_الملابس_والمخزون] GROUP BY 1 ORDER BY SUM([الكمية_المتوفرة]) DESC LIMIT 1"
+ }
+]

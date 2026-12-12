@@ -330,7 +330,7 @@ class TestAIIntelligence(unittest.TestCase):
             info = rt.detect_nvidia_gpu()
             self.assertTrue(info["available"])
             self.assertIn("RTX 3050", info["name"])
-            self.assertEqual(rt.resolve_gpu_layers(), -1)
+            self.assertEqual(rt.resolve_gpu_layers(), 18)
             if rt.model_path:
                 badge, _ = rt.get_ai_status()
                 self.assertIn("GPU", badge)

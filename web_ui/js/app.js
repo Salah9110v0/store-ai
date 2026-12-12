@@ -2393,7 +2393,7 @@
     }
 
     closeSetupWizard();
-    showAnalyzingOverlay('جاري استكشاف وتحليل قاعدة البيانات بالذكاء الاصطناعي...', 'يقوم نموذج Qwen 2.5 بفهم الجداول والأعمدة وتكييف الواجهة وبناء المؤشرات تلقائياً');
+    showAnalyzingOverlay('جاري استكشاف وتحليل قاعدة البيانات بالذكاء الاصطناعي...', 'يقوم نموذج Qwen 3 بفهم الجداول والأعمدة وتكييف الواجهة وبناء المؤشرات تلقائياً');
     elements.btnSaveWizard.textContent = 'جاري الاتصال والمزامنة...';
     try {
       const res = await pyApi.update_data_source(srcType, filePath, cloudConfig);

@@ -2,7 +2,7 @@
 
 تطبيق سطح مكتب عربي متكامل لتحليل بيانات المتاجر ونقاط البيع وإدارة المخزون بالذكاء الاصطناعي **محلياً بالكامل (100% Offline / On-Premise)** دون إرسال بيانات المنشأة إلى أي خادم خارجي.
 
-صُمم التطبيق بواجهة عصرية داكنة عبر `PyWebView` (محرك WebView2) مع خطوط `Cairo` ومكتبة `Chart.js` مدمجة محلياً، ويعتمد على نموذج **Qwen 2.5 (3B)** عبر `llama-cpp-python` مع كشف وتسريع تلقائي لكروت الشاشة **NVIDIA GPU (Vulkan)** والارتداد التلقائي للمعالج (`CPU`).
+صُمم التطبيق بواجهة عصرية داكنة عبر `PyWebView` (محرك WebView2) مع خطوط `Cairo` ومكتبة `Chart.js` مدمجة محلياً، ويعتمد على نموذج **Qwen 3 (4B)** عبر `llama-cpp-python` مع كشف وتسريع تلقائي لكروت الشاشة **NVIDIA GPU (Vulkan)** والارتداد التلقائي للمعالج (`CPU`).
 
 ---
 
@@ -89,7 +89,7 @@ app(AI)/
 ├── scripts/
 │   └── generate_license_key.py     # أداة المطور لتوليد مفاتيح التفعيل بحسب HWID العميل
 ├── data/                           # بيانات نموذجية (demo_store.xlsx وقواعد اختبارية)
-├── models/                         # ملف نموذج اللغة المحلي (qwen2.5-3b.gguf)
+├── models/                         # ملف نموذج اللغة المحلي (qwen3-4b.gguf)
 ├── tests/                          # اختبارات pytest الشاملة
 ├── main.py                         # نقطة تشغيل التطبيق الرسومية
 ├── run_app.bat                     # تشغيل سريع على ويندوز
@@ -137,7 +137,7 @@ python scripts/generate_license_key.py <HWID> PRO
 python -m PyInstaller --noconfirm StoreAI.spec
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
-ينتج المثبّت النهائي داخل `dist_installer\StoreAI_Offline_Installer.exe` مدمجاً معه ملف النموذج `models\qwen2.5-3b.gguf` ليعمل لدى العميل دون إنترنت.
+ينتج المثبّت النهائي داخل `dist_installer\StoreAI_Offline_Installer.exe` مدمجاً معه ملف النموذج `models\qwen3-4b.gguf` ليعمل لدى العميل دون إنترنت.
 
 ---
 
