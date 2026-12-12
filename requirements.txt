@@ -1,0 +1,13 @@
+# متطلبات تشغيل تطبيق مساعد المدير بالذكاء الاصطناعي (Store AI)
+pywebview>=5.0.0
+llama-cpp-python>=0.3.0
+pandas>=2.0.0
+openpyxl>=3.1.0
+sqlalchemy>=2.0.0
+pyodbc>=5.0.0
+requests>=2.28.0
+arabic-reshaper>=3.0.0
+python-bidi>=0.4.2
+fpdf2>=2.9.0
+uharfbuzz>=0.57.0
+pytest>=8.0.0

@@ -1,0 +1,33 @@
+# Python & Test Caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+
+# Build & Packaging Artifacts
+build/
+dist/
+dist_installer/
+*.egg-info/
+*.log
+*.exe
+
+# Local Large Models & Runtime Cache DBs
+models/*.gguf
+*_temp_*.db
+store_cache_*.db
+
+# Local runtime state (settings, chats, license, PIN, branding)
+config.json
+data/*.json
+data/custom_brand_logo.*
+
+# Large third-party datasets and any local model
+data/archive/
+data/steam-games.csv
+models/
+
+# Rust build output and recorder scratch files
+**/target/
+.rust-anything/
