@@ -249,6 +249,14 @@ class TableQueryEngine:
         return any(max(similarity(w, t), _same_name(w, t)) >= 0.6 for w in asked for t in tokens) or any(
             max(similarity(w, t), 0) >= 0.6 for c in columns for v, words in c.values if normalize_arabic(v) == value for t in words for w in asked)
 
+    def original_names(self) -> Dict[str, str]:
+        """Arabic label -> the name in the data, for answers in English."""
+        out: Dict[str, str] = {}
+        for label, name in [(t.title, t.name_text) for t in self.tables()] + [(c.label, _full(c.name)) for t in self._tables for c in t.columns]:
+            if label != name:
+                out.setdefault(label, name if name.isupper() else name.lower())
+        return out
+
     def foreign_texts(self) -> List[str]:
         """Names and values that may need an Arabic word."""
         out = []

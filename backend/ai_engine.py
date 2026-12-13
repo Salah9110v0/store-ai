@@ -14,6 +14,7 @@ from backend.ai.intent_analyzer import IntentAnalyzer, normalize_arabic
 from backend.ai.advisor import GREETING_REPLY, build_advice, is_advice_question, is_greeting
 from backend.ai.metric_query import MetricQueryEngine, asks_for_one_number
 from backend.ai.table_query import TableQueryEngine
+from backend.ai.english import is_english, question_to_arabic, report_to_english
 from backend.ai.translations import Translations
 from backend.lexicon import word_list
 from backend.ai.schema_profiler import SchemaProfiler
@@ -265,8 +266,12 @@ class StoreAIEngine:
         if report is None:
             last_shop = None if (self.last_metric_spec or {}).get("table") else self.last_metric_spec
             shop = not self.any_table.covers_everything()  # otherwise a price list of teeth would pass for goods
-            answer = self.metrics.answer(user_prompt, last_shop, currency) if shop else None
-            if shop and answer is None and resolved_prompt != user_prompt:
+            english = is_english(user_prompt)
+            answer = self.metrics.answer(user_prompt, last_shop, currency) if shop and not english else None
+            if shop and english:
+                tries = dict.fromkeys(question_to_arabic(user_prompt, goods) for goods in (False, True))
+                answer = next(filter(None, (self.metrics.answer(q, last_shop, currency) for q in tries)), None)
+            if shop and not english and answer is None and resolved_prompt != user_prompt:
                 answer = self.metrics.answer(resolved_prompt, last_shop, currency)
             if answer is None:
                 answer = self.any_table.answer(user_prompt, self.last_metric_spec, currency)
@@ -276,6 +281,8 @@ class StoreAIEngine:
         if report is None:
             report = self._answer_unknown(user_prompt, resolved_prompt)
 
+        if is_english(user_prompt):
+            report = self.in_english(report)
         self.conversation_history.append({
             "user": user_prompt,
             "title": report["title"],
@@ -284,8 +291,16 @@ class StoreAIEngine:
         })
         return report
 
+    def in_english(self, report: Dict[str, Any]) -> Dict[str, Any]:
+        spec = self.last_metric_spec or {}
+        stored = [str(v) for group in ("filters", "exclude") for values in (spec.get(group) or {}).values() for v in (values if isinstance(values, list) else [values])]
+        tables = bool(spec.get("table")) or self.any_table.covers_everything()
+        return report_to_english(report, self.any_table.original_names() if tables else {}, stored)
+
     def _answer_unknown(self, user_prompt: str, resolved_prompt: str) -> Dict[str, Any]:
         """Questions outside the metric vocabulary."""
+        if is_english(user_prompt) and not self.any_table.covers_everything() and "كشف النواقص" in question_to_arabic(user_prompt):
+            resolved_prompt = "كشف النواقص"
         intent = self.analyze_arabic_intent(resolved_prompt)
         note = GREETING_REPLY if is_greeting(user_prompt) else self.metrics.missing_data_note(user_prompt)
         if note:
