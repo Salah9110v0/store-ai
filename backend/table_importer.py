@@ -716,7 +716,11 @@ def _read_raw_sheets(path: str, is_csv: bool) -> List[Tuple[str, pd.DataFrame]]:
         except ImportError:
             raise ValueError("ملفات Excel القديمة (xls) غير مدعومة. افتح الملف ببرنامج Excel واحفظه بصيغة xlsx ثم جرّب مرة ثانية.")
     with pd.ExcelFile(path) as xls:
-        return [(str(s), pd.read_excel(xls, sheet_name=s, header=None, dtype=object)) for s in xls.sheet_names]
+        sheets = [(str(s), pd.read_excel(xls, sheet_name=s, header=None, dtype=object)) for s in xls.sheet_names]
+    filled = [i for i, (_, raw) in enumerate(sheets) if not raw.empty]
+    if len(filled) == 1 and re.fullmatch(r"(?:sheet|ورقة|ورقه)\s*\d*", sheets[filled[0]][0].strip(), re.IGNORECASE) and re.search(r"[^\W\d_]{3}", base):
+        sheets[filled[0]] = (base, sheets[filled[0]][1])  # "Sheet1" says nothing, the name of the file does
+    return sheets
 
 
 def import_file(path: str, is_csv: bool = False, overrides: Optional[Dict[str, str]] = None) -> List[ImportedTable]:

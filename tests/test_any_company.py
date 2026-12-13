@@ -8,12 +8,14 @@ import company_databases
 import company_more
 import company_more2
 import company_more3
+import company_more4
+import company_more5
 import company_shapes
 from backend.ai.table_query import TableQueryEngine
 from backend.ai_engine import StoreAIEngine
 from backend.data_connector import UniversalDataConnector
 
-MORE = {**company_more.DATA, **company_more2.DATA, **company_more3.DATA}
+MORE = {**company_more.DATA, **company_more2.DATA, **company_more3.DATA, **company_more4.DATA, **company_more5.DATA}
 FILES = [(name, q, want) for name, (_, _, questions) in company_shapes.COMPANIES.items() for q, want in questions]
 BASES = [(name, q, want) for name, (_, questions) in company_databases.DATABASES.items() for q, want in questions if want is not None]
 
@@ -59,7 +61,7 @@ def test_linked_tables(engines, name, question, expected):
     assert answer and company_shapes.is_right(expected, answer["rows"]), answer and answer["summary"]
 
 
-@pytest.mark.parametrize("name,question,expected", company_more.Q + company_more2.Q + company_more3.Q)
+@pytest.mark.parametrize("name,question,expected", company_more.Q + company_more2.Q + company_more3.Q + company_more4.Q + company_more5.Q)
 def test_companies_met_later(engines, name, question, expected):
     kind = "sqlite" if isinstance(MORE[name], dict) else "excel"
     answer = engines(name, kind).answer(question)

@@ -62,7 +62,7 @@ _GROUPS = """
 شحنه شحنات شحن shipping ship طرد طرود shipment parcel package delivery consignment
 سائق سواق سواقين سائقين شوفير driver courier
 سياره سيارات مركبه مركبات شاحنه شاحنات vehicle car truck
-وجهه destination
+وجهه وجهات destination dest
 وزن اوزان weight kg
 مسافه distance km
 رسوم رسم اجره اجور fee charge
@@ -106,6 +106,7 @@ _GROUPS = """
 مهمه مهام task todo
 ساعه ساعات hour
 دقيقه دقائق minute min mins
+يوم ايام day
 مده فتره duration period
 فرع فروع معرض branch store shop outlet
 مستودع مستودعات مخزن warehouse depot
@@ -156,7 +157,7 @@ _GROUPS = """
 مستعمل مستعمله used
 مدفوع مدفوعه paid
 مؤجر مؤجره ماجور rented leased occupied
-فارغ فارغه فاضي فاضيه شاغر شاغره vacant empty available
+فارغ فارغه فاضي فاضيه شاغر شاغره متاح متاحه متوفر متوفره vacant empty available
 مقبول مقبوله موافق accepted approved
 مرفوض مرفوضه rejected refused declined
 ناجح ناجحين نجح passed pass
@@ -247,8 +248,29 @@ _GROUPS = """
 متطوع متطوعين volunteer
 فعاليه فعاليات حدث event
 طابعه طابعات printer
+ثانيه ثواني second seconds
+شنطه شنط حقيبه حقائب bag baggage luggage
+بزنس business
+معلن معلنين advertiser
+اعلان اعلانات دعايه advertisement advert ad ads
+سياحي economy
+كيا kia
+تويوتا toyota
+هيونداي هونداي hyundai
+مرسيدس mercedes benz
+نيسان nissan
+فورد ford
+هوندا honda
+مازدا mazda
+مبرمج مبرمجين مطور مطورين developer programmer
+اجتماع اجتماعات meeting
+خطا اخطاء bug error mistake
+ميزه مزايا feature
+ضرر اضرار تلف damage
+خدش خدوش scratch
+تاجير تاجرت تاجر استئجار استاجر يستاجر بيستاجر ايجار ايجارات rental
 شبكه شبكات انترنت network internet
-برنامج برامج برمجيات software application
+برنامج برامج برمجيات software application show program programme
 عالي عاليه مرتفع مرتفعه high
 قسط اقساط premium installment
 بوليصه بوالص وثيقه تامين policy insurance
@@ -306,7 +328,7 @@ _GROUPS = """
 """
 # what kind of number a column holds, told by its name
 MONEY = set("""راتب معاش اجر رسوم رسم مبلغ قيمه سعر ثمن تكلفه كلفه مصروف ايراد دخل ربح خصم ضريبه رصيد دين ايجار دفعه تبرع ميزانيه
-    salary wage pay fee charge amount price cost expense revenue income profit discount tax balance debt rent payment donation budget paid value""".split())
+    salary wage pay fee charge amount price cost expense revenue income profit discount tax balance debt rent payment donation budget paid value fare premium tuition""".split())
 # adding these up says nothing, so a question without "total" gets the average
 RATES = set("""سعر عمر سن علامه درجه نسبه معدل تقييم حراره ضغط سرعه خبره price age score mark grade gpa rate rating percent percentage ratio temperature speed experience""".split())
 PREFIXES = ("وال", "بال", "فال", "كال", "هال", "عال", "ولل", "لل", "ال", "وب", "ول", "و", "ف", "ب", "ل")
@@ -331,7 +353,7 @@ def forms(word: str) -> FrozenSet[str]:
     word = normalize_arabic(word)
     if not is_arabic(word):
         return frozenset({word, _english_stem(word)})
-    out = {word} | {word[len(p):] for p in PREFIXES if word.startswith(p) and len(word) - len(p) >= 2 + (len(p) == 1)}
+    out = {word} | {word[len(p):] for p in PREFIXES if word.startswith(p) and (len(word) - len(p) >= 2 + (len(p) == 1) or word[len(p):] in ("حي", "خط", "صف", "سن"))}
     out |= {f[: -len(s)] for f in list(out) for s in SUFFIXES if f.endswith(s) and len(f) - len(s) >= 3}
     out |= {f[:-1] + "ه" for f in list(out) if f.endswith("ت") and len(f) >= 4 and f + "ها" in word + " " + word[1:]}  # "أولويتها" is "أولوية"
     return frozenset(out)
@@ -345,11 +367,13 @@ def skeletons(word: str) -> FrozenSet[str]:
         return frozenset()
     starts = set(forms(word))
     starts |= {f[1:] for f in list(starts) if f[0] in "يتن" and len(f) >= 5}
+    roots = {f[1:] for f in starts if (f[0] == "ت" and len(f) == 5 and f[3] == "ي") or (f[0] == "م" and len(f) == 4)}  # توزيع = وزع، محصل = تحصيل
+    starts |= roots
     out = set()
     for f in starts:
         bare = re.sub(r"[اويءئؤ]", "", f)
         bare = re.sub(r"(.)\1", r"\1", bare)
-        if len(bare) >= 3 or (len(bare) == 2 and len(f) <= 4):
+        if len(bare) >= 3 or (len(bare) == 2 and (len(f) <= 4)):
             out.add(bare)
     return frozenset(out)
 
@@ -408,7 +432,7 @@ def similarity(asked: str, stored: str) -> float:
     if known & other:
         return 0.85
     common = skeletons(asked) & skeletons(stored)
-    return 0.0 if not common else 0.75 if max(map(len, common)) >= 3 else 0.6 if normalize_arabic(asked)[-1:] == normalize_arabic(stored)[-1:] else 0.0
+    return 0.0 if not common else 0.75 if max(map(len, common)) >= 3 else 0.6 if min(a, key=len)[-1:] == min(b, key=len)[-1:] else 0.0
 
 
 def is_any(word: str, group: Set[str]) -> bool:

@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import inspect
 
-from backend.lexicon import MONEY, PREFIXES, RATES, arabic_label, forms, is_any, is_arabic, similarity, word_list
+from backend.lexicon import MONEY, PREFIXES, RATES, arabic_label, forms, is_any, is_arabic, meanings, similarity, word_list
 from backend.ai.metric_query import NUMBER_WORDS, ROUND_NUMBERS, STOPWORDS, MetricQueryEngine, _parse_iso, _Period
 from backend.arabic_text import normalize_arabic
 from backend.table_importer import _SHORT_WORDS
@@ -26,7 +26,7 @@ SHORT_NAMES = {**{k: v for k, v in _SHORT_WORDS.items() if k not in ("sal", "min
                "veh": "vehicle", "loc": "location", "lvl": "level", "pct": "percent", "perc": "percent", "wt": "weight", "dob": "birth", "cntr": "country", "cty": "city"}
 YES, NO = set("yes true y 1 نعم اه صح t".split()), set("no false n 0 لا كلا f".split())
 MAX_VALUES = 3000  # distinct values kept per column
-MAX_LIST = 50
+MAX_LIST = 200
 NAME_WORDS = set("اسم name title عنوان".split())
 ID_WORDS = set("رقم كود رمز معرف id no number code num key ref مسلسل تسلسل سيريال serial".split())
 DATE_WORDS = set("تاريخ date يوم day وقت time".split())
@@ -53,6 +53,7 @@ SHARE = set("نسبه percent percentage share".split())
 PAY = set("""دخلت دخلتنا يدفع تدفع ندفع يصرف نصرف صرف صرفنا صرفت صرفوا دفع دفعنا دفعت دفعوا انصرف اندفع كلف كلفنا كلفتنا قبض قبضنا حصلنا دخلنا
     spent spend pay paid collected earned""".split())
 SOLD = set("باع بعنا بعت باعوا انباع انباعت نبيع بنبيع مبيعات بيع sold sell sales".split())
+INCOME = set("ايراد ايرادات دخل مدخول عائد عوائد revenue income turnover".split())
 RECEIVED = set("وصلنا اجانا جمعنا لمينا وصلتنا اجتنا".split())  # money when nothing else in the question arrives
 COMPARE = set("بين قارن قارنلي مقارنه الفرق فرق مقابل compare versus vs difference between".split())
 UNITS = {"كيلو": "kg وزن weight كيلو كغم كغ", "كغم": "kg وزن weight كيلو كغم كغ", "طن": "طن ton tons", "لتر": "لتر liter litre", "ساعه": "ساعه ساعات hour hours",
@@ -64,7 +65,7 @@ ORDINALS = {w: n for n, names in enumerate(("اول اولي first", "ثاني �
 TIME_GROUPS = {"شهر": 7, "شهري": 7, "شهريا": 7, "شهور": 7, "month": 7, "monthly": 7, "سنه": 4, "سنوي": 4, "سنويا": 4, "year": 4,
                "yearly": 4, "يوم": 10, "يومي": 10, "يوميا": 10, "day": 10, "daily": 10}
 FILLER = STOPWORDS | set(
-    """لسا لسه لساته لساتها لساتهم هسا زار زاروا راح راحت راحوا وصل وصلت وصلوا اجا اجت اجوا صار صارت عليه عليهم عليها فيه فيها فيهم اله الها الهم معه معها معهم
+    """مطلوب مطلوبه مره مرات استعملنا استخدمنا استهلكنا لسا لسه لساته لساتها لساتهم هسا زار زاروا راح راحت راحوا وصل وصلت وصلوا اجا اجت اجوا صار صارت عليه عليهم عليها فيه فيها فيهم اله الها الهم معه معها معهم
     عند عنده عندها تسجل تسجلت انعمل اشتغل يعمل يشتغل موجود موجوده موجودين المسجلين مسجلين حاليا الكل جميع بشكل مقدار سجل سجلات
     عياده مدرسه شركه مستشفي مكتب معهد جامعه مصنع مطعم فندق نادي جمعيه clinic school company hospital office factory restaurant
     كيلو كغم كغ غرام متر قرش kilo kilos meter
@@ -110,7 +111,7 @@ class _Column:
 
     @property
     def money(self) -> bool:
-        return self.kind == "number" and self.has(MONEY) and not any(forms(w) & {"نسبه", "percent", "عدد", "count"} for w in self.words)
+        return self.kind == "number" and (self.has(MONEY) or bool({"jod", "jd", "usd", "sar", "دينار"} & set(self.words))) and not any(forms(w) & {"نسبه", "percent", "عدد", "count"} for w in self.words)
 
     @property
     def rate(self) -> bool:
@@ -148,6 +149,12 @@ class _Table:
         for c in [self.id] + ([self.label] if self.row_is_label and not self.label.borrowed else []):
             named = [w for w in c.core if not forms(w) & PLAIN_WORDS] if c else []
             self.nouns.update({w: max(0.95 if len(named) == 1 else 0.6, self.nouns.get(w, 0)) for w in named})
+        if re.fullmatch(r"(?:sheet|ورقه|data|table|export|tbl)?\d*", normalize_arabic("".join(words))):  # an unnamed sheet: "تاريخ التوزيع" says what a row is
+            when = next((c for c in columns if c.kind == "date"), None)
+            self.nouns.update({w: max(0.9, self.nouns.get(w, 0)) for w in (when.core if when else []) if not forms(w) & PLAIN_WORDS
+                               and not any(is_any(w, set(c.words)) for c in columns if c is not when)})
+        about = [w for w in words] + [w for c in columns for w in c.words]
+        self.spends = any(is_any(w, {"مصروف", "راتب", "تكلفه", "مورد"}) for w in about)  # money going out, never to be called income
         self.synonyms: Set[str] = set()
         for c in columns:  # "ProjName" in Projects
             c.synonyms |= {n for n in self.nouns for w in c.core if 3 <= len(w) < len(n) and n.startswith(w) and not is_arabic(w)}
@@ -180,6 +187,11 @@ class _Question:
 
     def kinds(self, kind: str) -> List[Tuple[int, Any]]:
         return [(i, r[1]) for i, r in enumerate(self.role) if r and r[0] == kind]
+
+
+def self_total(table: _Table) -> Optional[_Column]:
+    """The money column of a table that names it in general words, so it holds the cost as much as anything."""
+    return next((c for c in table.of("number") if c.money and all(is_any(w, GENERIC) or forms(w) & PLAIN_WORDS for w in c.words)), None)
 
 
 class TableQueryEngine:
@@ -225,6 +237,8 @@ class TableQueryEngine:
                     return f"No stored {found[0].name} contains '{value}', so this filter means nothing. Use a column that really holds it, or another condition."
         for *names, value in re.findall(name + r"\s*(?:>=|<=|<>|!=|=|>|<)\s*(\d+(?:\.\d+)?)(?![\w'])", sql) if asked else []:
             found = columns.get(next(filter(None, names)).lower(), [])
+            if float(value) == 0 and not any(c.yes_no for c in found):
+                continue  # "خلص" is a quantity of zero
             if found and not any(c.match(w) >= 0.6 for c in found for w in asked) and f"{float(value):g}" not in {str(NUMBER_WORDS.get(w, w)) for w in asked}:
                 return f"The question never mentions {found[0].name}. Remove this condition."
         return ""
@@ -327,7 +341,7 @@ class TableQueryEngine:
         for w in text.split():  # "غرفتين" is two of what a number column counts
             one = re.fullmatch(r"(.{2,})(?:تين|ين)", w)
             itself = any(normalize_arabic(x) == re.sub("^ال", "", w) for c in table.columns for x in c.words) or w.startswith("ال")
-            two = one and not itself and next((b for b in (one[1] + "ه", one[1]) if any(c.match(b) >= 0.85 for c in table.of("number"))), "")
+            two = one and not (words and (words[-1].isdigit() or words[-1] in NUMBER_WORDS)) and not itself and next((b for b in (one[1] + "ه", one[1]) if any(c.match(b) >= 0.85 for c in table.of("number"))), "")
             words += ["2", two] if two and not table.row_noun(w) >= 0.85 else [w]
         q = _Question(words)
         q.periods, q.date, q.marks = periods, date_col, marks
@@ -443,6 +457,8 @@ class TableQueryEngine:
                 continue
             denied = i > 0 and q.is_free(i - 1) and bool(forms(words[i - 1]) & NOT)
             q.role[i] = ("value", c)
+            if i and q.is_free(i - 1) and forms(words[i - 1]) & {"مشترك", "عنده", "معه", "مسجل"} and words[i].startswith(("ب", "ال", "فيه")):
+                q.role[i - 1] = ("filler", None)  # "مشترك بالباص"
             q.score += 2
             if denied:
                 q.role[i - 1] = ("part", c)
@@ -518,7 +534,7 @@ class TableQueryEngine:
             if not q.is_free(i):
                 continue
             f, act = forms(w), ""
-            if f & SOLD and not has_money:
+            if (f & SOLD and not has_money) or (w in PAY and not has_money and not any(c.kind == "number" for _, c in q.kinds("column"))):
                 return False  # goods made or moved, but nothing about selling them
             if f & SHARE:
                 act = "share"
@@ -548,11 +564,21 @@ class TableQueryEngine:
                 q.role[i] = ("time", next(TIME_GROUPS[x] for x in sorted(f, key=len, reverse=True) if x in TIME_GROUPS))
             elif f & PAY and has_money:
                 act = "pay"
+            elif f & SOLD and q.kinds("row") and not f & {"مبيعات", "sales"}:
+                q.role[i] = ("filler", None)  # "كم تذكرة بعنا؟"
+            elif f & (SOLD | INCOME) and has_money and not table.spends:
+                act = "pay"
+            elif f & {"سنه", "سنين", "سنوات", "years", "year"} and i and q.words[i - 1].isdigit():
+                q.role[i] = ("filler", None)  # "عمره 4 سنين"
+            elif f & {"تكلفه", "كلفه", "مبلغ", "قيمه", "مصاري", "فلوس", "cost", "amount", "money"} and (total := self_total(table)):
+                q.role[i] = ("column", total)  # a total that is only called "الإجمالي"
+            elif f & {"مصاري", "فلوس", "money"} and any(c.money for _, c in q.kinds("column")):
+                q.role[i] = ("filler", None)  # "كم حصل حمزة مصاري؟"
             elif f & PAY and any(c.kind == "number" for _, c in q.kinds("column")):
                 q.role[i] = ("filler", None)  # "كم ساعة صرفت سارة؟"
             elif w in RECEIVED and has_money and not q.kinds("row"):
                 act = "pay"
-            elif w == "واحد" and any(forms(x) & HIGH | forms(x) & LOW for x in q.words[max(0, i - 1):i]):
+            elif w == "واحد" and any(forms(x) & (HIGH | LOW | COUNT) for x in q.words[max(0, i - 1):i]):
                 q.role[i] = ("filler", None)  # "مين أكثر واحد تبرع"
             elif q.rank and i > q.rank[1] + 1 and re.fullmatch(r"(?:بي|بت|ان|ين)\w{2,}", w) and q.role[i - 1] and q.role[i - 1][0] in ("column", "row", "part"):
                 q.role[i] = ("filler", None)  # "أكثر عطل بيجينا", "أكثر كتاب انعار": how often it happens
@@ -571,6 +597,12 @@ class TableQueryEngine:
             if act:
                 q.role[i] = ("do", act)
                 q.did.add(act)
+        unit = next((i for i, c in q.kinds("value") if i and c.has({"وحده", "unit"}) and forms(q.words[i - 1]) & COUNT), None)
+        amount = next((c for c in table.of("number") if c.has({"كميه"})), None)
+        if unit is not None and amount is not None and not any(c.kind == "number" for _, c in q.kinds("column")):  # "كم طن" with "طن" written beside each quantity
+            q.role[unit - 1] = ("column", amount)
+            q.did.discard("count")
+            q.did.add("sum")
         if "count" not in q.did and has_money and any(is_any(q.words[i], MONEY) for i, _ in q.kinds("row")):
             q.did.add("pay")  # "المصاريف حسب الشهر" asks for the money, "عدد المصاريف" for the rows
         return True
@@ -629,7 +661,7 @@ class TableQueryEngine:
                 return None
             elif "pay" in q.did:  # money that went out or came in, rather than a budget or a price
                 q.score += 1.0 * (measure.has({"مبلغ", "مجموع"}) or max(table.row_noun(w) for w in ("مصروف", "دفعه")) >= 0.85)
-        default = "" if measure is None else "AVG" if measure.rate else "SUM"
+        default = "" if measure is None else "AVG" if measure.rate and not ("pay" in q.did and measure.money and measure not in measures) else "SUM"
         spec: Dict[str, Any] = {
             "table": table.name, "rows": table.rows, "score": q.score, "filters": q.filters, "limits": limits, "periods": q.periods,
             "date": q.date.name if q.date else "", "groups": [g.name if isinstance(g, _Column) else g for g in groups],
@@ -701,7 +733,8 @@ class TableQueryEngine:
         if about:
             order = measure or next((c for c in table.of("number") if c.has(set(about.split()))), None)
         else:
-            order = None if measure else next((c for c in others if c.kind == "date"), q.date)
+            order = None if measure and not measure.has({"سنه", "موديل"}) else next((c for c in others if c.kind == "date"), q.date) or next(
+                (c for c in table.of("number") if c.has({"سنه", "موديل"})), None)
         if order is None or spec["groups"]:
             return None
         return {**spec, "kind": "rows", "order": order.name, "down": down, "top_n": spec["top_n"] or 1, "measure": ""}
@@ -1045,6 +1078,8 @@ def _sounds_like(arabic: str, latin: str) -> float:
     best = 0.0
     for f in [arabic] + [arabic[len(p):] for p in PREFIXES if arabic.startswith(p) and len(arabic) - len(p) >= 3]:
         a = re.sub(r"(.)\1+", r"\1", re.sub("[اويءئؤعىآأإ]", "", f)).translate(_NEAR)
+        if meanings(f):
+            continue  # a word of the language, not a name written as it sounds
         a, c = (x[:-1] if x.endswith("ه") and len(x) > 2 else x for x in (a, b))  # ساره، Sarah
         if len(a) >= 2 and a == c and opening == ("ا" if f[0] in "اعأإآ" else f[0] if f[0] in "يو" else ""):
             best = max(best, 0.9 if len(a) > 2 else 0.8)

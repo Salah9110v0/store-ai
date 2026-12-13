@@ -1,6 +1,7 @@
 """Thin backward-compatible facade over the modular `backend.ai` package."""
 
 import os
+import re
 import sys
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
@@ -14,6 +15,7 @@ from backend.ai.advisor import GREETING_REPLY, build_advice, is_advice_question,
 from backend.ai.metric_query import MetricQueryEngine, asks_for_one_number
 from backend.ai.table_query import TableQueryEngine
 from backend.ai.translations import Translations
+from backend.lexicon import word_list
 from backend.ai.schema_profiler import SchemaProfiler
 from backend.ai.sql_builder import SQLBuilder
 from backend.ai.chart_advisor import ChartAdvisor
@@ -201,8 +203,21 @@ class StoreAIEngine:
             return one_number and (len(r) > 1 or not any(
                 isinstance(v, (int, float, Decimal)) for row in r for v in row.values()))
 
+        words = " ".join(word_list(prompt))
+
         def problem_of(q) -> str:
+            top = re.match(r"\s*SELECT\s+(.*?)\s+FROM\b", q, re.I | re.S)
+            parts = re.split(r",(?![^()]*\))", top[1]) if top else []
+            totals = [p for p in parts if re.search(r"\b(?:SUM|COUNT|AVG|MIN|MAX)\s*\(", p, re.I)]
+            if totals and len(totals) < len(parts) and not re.search(r"\bGROUP\s+BY\b|\bOVER\s*\(", q, re.I):
+                return "A column next to SUM or COUNT needs GROUP BY."
+            if re.search(r"(?<!\w)(?:دفع|دفعنا|دفعوا|صرف|صرفنا|ايراد|ايرادات|دخل|دخلنا)(?!\w)", words) and totals and not re.search(r"\b(?:SUM|AVG|MAX|MIN)\s*\(", q, re.I):
+                return "The question is about money: use SUM of the amount, not COUNT."
             return self.metrics.model_sql_problem(q, prompt, asked) or self.any_table.model_sql_problem(q, prompt)
+
+        def no_number(r) -> bool:  # names only, for a question about amounts
+            return bool(r) and bool(re.search(r"(?<!\w)(?:كم|عدد|مجموع|متوسط|ايراد|ايرادات|نسبه)(?!\w)", words)) and not any(
+                isinstance(v, (int, float, Decimal)) for row in r for v in row.values())
 
         def unnamed(r) -> bool:  # several numbers and nothing that says what each one is, or a share between 0 and 1
             values = [v for row in r for v in row.values()]
@@ -210,7 +225,7 @@ class StoreAIEngine:
             return numbers and (len(r) > 1 or (len(values) == 1 and "نسب" in prompt and 0 < values[0] < 1))
 
         def unusable(r, q) -> bool:
-            return unnamed(r) or SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(problem_of(q))
+            return unnamed(r) or no_number(r) or SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(problem_of(q))
 
         if error or unusable(rows, sql):
             problem = problem_of(sql)
@@ -232,7 +247,7 @@ class StoreAIEngine:
                 r_cols, r_rows, r_err = self.db.execute_query(retry_sql)
                 if not r_err and (error or not unusable(r_rows, retry_sql)):
                     sql, columns, rows, error = retry_sql, r_cols, r_rows, r_err
-        if error or not_one_number(rows) or unnamed(rows) or problem_of(sql) or not any(v is not None for row in rows for v in row.values()):
+        if error or not_one_number(rows) or unnamed(rows) or no_number(rows) or problem_of(sql) or not any(v is not None for row in rows for v in row.values()):
             return sql, [], [], True
         return sql, columns, rows, True
 
@@ -249,8 +264,9 @@ class StoreAIEngine:
                 report = self.formatter.format_advice_report(user_prompt, advice)
         if report is None:
             last_shop = None if (self.last_metric_spec or {}).get("table") else self.last_metric_spec
-            answer = self.metrics.answer(user_prompt, last_shop, currency)
-            if answer is None and resolved_prompt != user_prompt:
+            shop = not self.any_table.covers_everything()  # otherwise a price list of teeth would pass for goods
+            answer = self.metrics.answer(user_prompt, last_shop, currency) if shop else None
+            if shop and answer is None and resolved_prompt != user_prompt:
                 answer = self.metrics.answer(resolved_prompt, last_shop, currency)
             if answer is None:
                 answer = self.any_table.answer(user_prompt, self.last_metric_spec, currency)

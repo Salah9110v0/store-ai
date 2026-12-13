@@ -817,9 +817,11 @@ class DatabaseMapper:
             tables.append(items)
         elif sale and (listed := item_list_from_sales(tables[0])):
             tables.append(listed)
+        stock = next((c["name"] for c in items.columns if c["role"] == "stock"), None) if items is not None else None
+        only_says_yes = stock is not None and set(pd.to_numeric(items.frame[stock], errors="coerce").dropna().unique()) <= {0, 1}  # cars that are free or not, rather than goods
         if tables:
             tables += self._other_tables(documents)
-        elif items is None and not any(t.has(SALE_WORDS) or t.has(STOCK_WORDS) or t.entity == "product" for t in self.tables):  # a company that sells nothing: every table, with names in place of numbers
+        elif (items is None or only_says_yes) and not any(t.has(SALE_WORDS - {"ticket", "tickets"}) or t.has(STOCK_WORDS) or t.entity == "product" for t in self.tables):  # a company that sells nothing: every table, with names in place of numbers
             tables = self._other_tables(set(), OTHER_TABLES * 2, MAX_ROWS)
         return MappedDatabase(tables, [(t.schema, t.name) for t in self.used], sources) if tables else None
 
@@ -827,7 +829,7 @@ class DatabaseMapper:
         """Customers, suppliers, employees, expenses... under their own names, so they can be asked about too."""
         out, shop, left = [], max_rows == OTHER_ROWS, MAX_ROWS
         for t in sorted(self.tables, key=lambda t: (not t.entity, t.rows)):
-            if t in documents or not 0 < t.rows <= min(max_rows, left) or t.has(DEAD_WORDS) or (shop and t.entity in ("product", "category")) or len(out) >= most:
+            if t in documents or not 0 < t.rows <= min(max_rows, left) or t.has(DEAD_WORDS if shop else DEAD_WORDS - {"log", "logs", "history"}) or (shop and t.entity in ("product", "category")) or len(out) >= most:
                 continue
             left -= t.rows
             cols = [c for c in self._useful(t) if not is_secret(c) and not self._is_empty(t, c)]
@@ -853,6 +855,9 @@ class DatabaseMapper:
         for c in frame:
             link = links.get(c) if c != self.key_of(t) else None
             label = self.label_col(link.target) if link and len(link.columns) == 1 else ""
+            if label and "+" not in label and not label.startswith("@") and link.target.rows > 10:
+                known = [str(v) for v in self.schema.sample(link.target, label)]
+                label = label if len(set(known)) > len(known) * 0.5 else ""  # the make of a car does not say which car
             if not label and not (link and len(link.columns) == 1 and link.target is not t):
                 add(c, frame[c], f"{t.name}.{c}")
                 continue
@@ -876,7 +881,10 @@ class DatabaseMapper:
             if got["@name"].isna().all():
                 add(c, frame[c], f"{t.name}.{c}")
                 continue
-            add(words, got["@name"], self.source_name(target, label))
+            about = [] if label.startswith("@") or "+" in label else full_words(label).split()
+            itself = not about or set(about) & {"name", "title", "اسم", "عنوان", "description", "وصف"} or any(
+                similarity(x, y) >= 0.85 for x in about for y in full_words(words).split())
+            add(words if itself else f"{words} {label}", got["@name"], self.source_name(target, label))  # "Flight Dest", not the flight itself
             for x in few:
                 add(f"{words} {x}", got[f"={x}"], f"{target.name}.{x}")
             for x, k in inner.items():

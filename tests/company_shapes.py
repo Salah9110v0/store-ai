@@ -147,6 +147,8 @@ def write(name, path):
 
 def is_right(expected, rows) -> bool:
     """rows: list of dicts, as the app returns them."""
+    if isinstance(expected, tuple):  # ("rows", 56): a list of that length
+        return len(rows) == expected[1]
     cells = [v for r in rows for v in r.values()]
 
     def near(a, b):
