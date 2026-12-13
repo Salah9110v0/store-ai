@@ -735,7 +735,7 @@ class StoreAPIBridge:
             self.dc.sync_error = str(e)
         return self.dc.sync_state()
 
-    KIND_LABELS = {"sales": "مبيعات", "daily": "ملخص مبيعات يومي", "stock": "أصناف ومخزون", "items": "أصناف مأخوذة من المبيعات", "purchases": "مشتريات", "other": "بيانات إضافية", "": "بيانات عامة"}
+    KIND_LABELS = {"sales": "مبيعات", "daily": "ملخص مبيعات يومي", "stock": "أصناف ومخزون", "items": "أصناف مأخوذة من المبيعات", "purchases": "مشتريات أو مصاريف", "other": "بيانات إضافية", "": "بيانات عامة"}
 
     def get_import_report(self) -> Dict[str, Any]:
         """كيف فهم البرنامج البيانات المربوطة: نوع كل جدول ومن وين انقرأ ومعنى كل عمود وما تم تنظيفه"""

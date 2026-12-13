@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.app_paths import get_default_profile_path
 
-PROFILE_VERSION = 4  # يتغير عند تغيير طريقة حساب المؤشرات حتى لا تُقرأ نسخة محفوظة قديمة
+PROFILE_VERSION = 5  # يتغير عند تغيير طريقة حساب المؤشرات حتى لا تُقرأ نسخة محفوظة قديمة
 
 
 def get_sql_dialect(db: Any) -> str:

@@ -116,6 +116,6 @@ def test_the_source_is_never_written_and_passwords_are_not_copied(connect):
     assert "Password" not in dc.get_schema()
 
 
-def test_a_database_that_is_not_a_shop_stays_as_it_is(connect):
+def test_a_database_that_is_not_a_shop_gets_names_in_place_of_numbers(connect):
     dc = connect(shop.hr)
-    assert dc.imported_tables == [] and set(dc.get_table_names()) == {"departments", "employees"}
+    assert {t["kind"] for t in dc.imported_tables} == {"other"} and set(dc.get_table_names()) == {"departments", "employees"}

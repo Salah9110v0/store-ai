@@ -602,6 +602,14 @@ class MetricQueryEngine:
                         self._source.group_invoice_rows()
         return self._source
 
+    def own_tables(self) -> Set[str]:
+        """Sales and stock tables, which only this engine may answer from: it knows what net sales and profit mean."""
+        src = self._load()
+        if not src.sales:
+            return set()
+        kinds = {t["name"]: t["kind"] for t in self.db.imported_tables}
+        return {name for name, kind in kinds.items() if kind in ("sales", "daily", "items")} if kinds else set(src.tables.values())
+
     def _field_values(self, field: str) -> List[Tuple[str, List[Set[str]]]]:
         if field == "weekday" and field not in self._values:
             known = "weekday" in self._source.sales.get("fields", {})

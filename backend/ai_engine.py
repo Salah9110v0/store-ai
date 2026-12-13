@@ -12,6 +12,7 @@ from backend.ai.llm_runtime import LLMRuntime
 from backend.ai.intent_analyzer import IntentAnalyzer, normalize_arabic
 from backend.ai.advisor import GREETING_REPLY, build_advice, is_advice_question, is_greeting
 from backend.ai.metric_query import MetricQueryEngine, asks_for_one_number
+from backend.ai.table_query import TableQueryEngine
 from backend.ai.schema_profiler import SchemaProfiler
 from backend.ai.sql_builder import SQLBuilder
 from backend.ai.chart_advisor import ChartAdvisor
@@ -39,6 +40,7 @@ class StoreAIEngine:
         self.runtime = LLMRuntime(ollama_url=ollama_url, model_name=model_name)
         self.intent_analyzer = IntentAnalyzer()
         self.metrics = MetricQueryEngine(self.db)
+        self.any_table = TableQueryEngine(self.db, skip_fn=lambda: self.metrics.own_tables())
         self.sql_builder = SQLBuilder(
             db=self.db,
             intent_analyzer=self.intent_analyzer,
@@ -53,8 +55,8 @@ class StoreAIEngine:
             get_llama_fn=lambda: self._get_llama(),
             chat_fn=lambda llama, **kw: self._safe_chat_completion(llama, **kw),
             sanitize_fn=lambda sql, d=None: self._sanitize_sql_for_execution(sql, dialect=d),
-            overview_fn=lambda currency: self.metrics.overview(currency),
-            examples_fn=lambda: self.metrics.example_questions(),
+            overview_fn=lambda currency: self.metrics.overview(currency) or self.any_table.overview(currency),
+            examples_fn=self.example_questions,
         )
         self.chart_advisor = ChartAdvisor(
             db=self.db,
@@ -64,7 +66,10 @@ class StoreAIEngine:
             retry_sql_fn=lambda p, sql, err: self.retry_sql_with_llm(p, sql, err),
             metrics=self.metrics,
         )
-        self.formatter = ReportFormatter(currency_fn=lambda: self.detect_currency_symbol(), examples_fn=lambda: self.metrics.example_questions())
+        self.formatter = ReportFormatter(currency_fn=lambda: self.detect_currency_symbol(), examples_fn=self.example_questions)
+
+    def example_questions(self) -> List[str]:
+        return self.metrics.example_questions() or self.any_table.example_questions()
 
     @property
     def last_entity(self) -> Dict[str, Optional[str]]:
@@ -223,9 +228,12 @@ class StoreAIEngine:
             if advice:
                 report = self.formatter.format_advice_report(user_prompt, advice)
         if report is None:
-            answer = self.metrics.answer(user_prompt, self.last_metric_spec, currency)
+            last_shop = None if (self.last_metric_spec or {}).get("table") else self.last_metric_spec
+            answer = self.metrics.answer(user_prompt, last_shop, currency)
             if answer is None and resolved_prompt != user_prompt:
-                answer = self.metrics.answer(resolved_prompt, self.last_metric_spec, currency)
+                answer = self.metrics.answer(resolved_prompt, last_shop, currency)
+            if answer is None:
+                answer = self.any_table.answer(user_prompt, self.last_metric_spec, currency)
             if answer:
                 self.last_metric_spec = answer["spec"]
                 report = self.formatter.format_metric_report(user_prompt, answer, currency)
@@ -247,8 +255,8 @@ class StoreAIEngine:
         if note:
             return self.formatter.format_no_answer(user_prompt, note=note)
         sql, scenario, columns, rows, source = "", "custom_dynamic", [], [], "rules"
-        fixed_report = any(intent[k] for k in ("is_low_stock", "is_category_price", "is_full_inv")) or (
-            SQLBuilder.wants_inventory(resolved_prompt) and not asks_for_one_number(resolved_prompt))
+        fixed_report = not self.any_table.covers_everything() and (any(intent[k] for k in ("is_low_stock", "is_category_price", "is_full_inv")) or (
+            SQLBuilder.wants_inventory(resolved_prompt) and not asks_for_one_number(resolved_prompt)))
         if not fixed_report and self.metrics.is_off_topic(resolved_prompt):
             return self.formatter.format_no_answer(user_prompt, note="ما فهمت شو المطلوب من بيانات المحل، فما رح أخمّن.")
         if fixed_report:
@@ -257,7 +265,7 @@ class StoreAIEngine:
         if not rows:
             sql, columns, rows, model_ran = self._run_llm(resolved_prompt)
             scenario, source = "custom_dynamic", "model"
-        if not rows and not model_ran:
+        if not rows and not model_ran and not self.any_table.covers_everything():
             # No model on this machine: the nearest fixed report is still useful
             sql, scenario, columns, rows = self._run_rules(resolved_prompt)
             source = "rules"

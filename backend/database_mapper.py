@@ -14,6 +14,7 @@ import pandas as pd
 from sqlalchemy import Float, cast, column, func, inspect, select, table as sql_table
 
 from backend.arabic_text import normalize_arabic
+from backend.lexicon import similarity
 from backend.table_importer import (
     ROLE_NAMES, ImportedTable, build_table, full_words, item_list_from_sales, role_of)
 
@@ -113,6 +114,18 @@ def text_key(value: Any) -> Optional[str]:
     if value is None or value != value:
         return None
     return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value).strip().lower()
+
+
+_KEY_WORDS = set("id ids no num number key fk pk code guid ref idx رقم كود معرف رمز".split())
+
+
+def _without_key_words(col: str) -> str:
+    """"DepartmentID" gives "Department", "رقم_القسم" gives "القسم". Empty when nothing readable is left."""
+    for words in (re.split(r"[_\W]+|(?<=[a-z])(?=[A-Z])", col), full_words(col).split()):
+        left = [w for w in words if normalize_arabic(w) not in _KEY_WORDS]
+        if left and len(left) < len(words):
+            return " ".join(left)
+    return ""
 
 
 def text_keys(values: pd.Series) -> pd.Series:
@@ -377,6 +390,8 @@ class DatabaseMapper:
             same_name = bool(about) and about == [w for w in full_words(key).split() if w not in KEY_WORDS]
             same_thing = bool(entity) and other.entity == entity and not other.is_document
             score = 3 * same_name + 3 * same_thing + 2 * bool(other.stems & {w.rstrip("s") for w in about})
+            if not score and about and len(other.words) <= 2:  # specialty_id and specialties, رقم_القسم and الأقسام
+                score = 2 * any(similarity(w, n) >= 0.85 for w in about if w not in LINE_WORDS for n in other.words)
             if score and self._names_itself(other, [w for w in full_words(key).split() if w not in KEY_WORDS]):
                 score += 1  # the table this key belongs to, not one that only mentions it
             score += 2 * bool(about and about[0] in ("parent", "header", "head", "master", "رئيسي"))
@@ -795,21 +810,61 @@ class DatabaseMapper:
             tables.append(listed)
         if tables:
             tables += self._other_tables(documents)
+        elif items is None and not any(t.has(SALE_WORDS) or t.has(STOCK_WORDS) or t.entity == "product" for t in self.tables):  # a company that sells nothing: every table, with names in place of numbers
+            tables = self._other_tables(set(), OTHER_TABLES * 2, MAX_ROWS)
         return MappedDatabase(tables, [(t.schema, t.name) for t in self.used], sources) if tables else None
 
-    def _other_tables(self, documents: Set[Table]) -> List[ImportedTable]:
+    def _other_tables(self, documents: Set[Table], most: int = OTHER_TABLES, max_rows: int = OTHER_ROWS) -> List[ImportedTable]:
         """Customers, suppliers, employees, expenses... under their own names, so they can be asked about too."""
-        out = []
+        out, shop, left = [], max_rows == OTHER_ROWS, MAX_ROWS
         for t in sorted(self.tables, key=lambda t: (not t.entity, t.rows)):
-            if t in documents or t.rows > OTHER_ROWS or t.has(DEAD_WORDS) or t.entity in ("product", "category") or len(out) >= OTHER_TABLES:
+            if t in documents or not 0 < t.rows <= min(max_rows, left) or t.has(DEAD_WORDS) or (shop and t.entity in ("product", "category")) or len(out) >= most:
                 continue
+            left -= t.rows
             cols = [c for c in self._useful(t) if not SECRET.search(full_words(c)) and not self._is_empty(t, c)]
             if not any(self.role(t, c) or not self._is_number(t, c) for c in cols):
                 continue  # numbers that mean nothing to a person
-            frame = self._read(t, cols).astype(object)
-            frame = frame.map(lambda v: v if v is None or isinstance(v, (int, float, str)) else str(v))
-            out.append(ImportedTable(re.sub(r"[^\w]", "_", t.name), frame.infer_objects(), "other", [{"original": f"{t.name}.{c}", "role": "", "name": c} for c in cols]))
+            frame, origin = self._with_names(t, self._read(t, cols))
+            frame = frame.astype(object).map(lambda v: v if v is None or isinstance(v, (int, float, str)) else str(v))
+            table = build_table(re.sub(r"[^\w]", "_", t.name), frame, list(frame), [""] * frame.shape[1], [])
+            table.kind = "other"
+            for c in table.columns:
+                c["original"] = origin.get(c["original"], c["original"])
+            out.append(table)
         return out
+
+    def _with_names(self, t: Table, frame: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, str]]:
+        """The table with "department: Sales" where it only had "dept_id: 3", and what little else those rows tell."""
+        out, origin, links = {}, {}, self.links(t)
+
+        def add(name: str, values: pd.Series, source: str):
+            if name.lower() not in {c.lower() for c in out} and values.notna().any():
+                out[name], origin[name] = values, source
+
+        for c in frame:
+            link = links.get(c) if c != self.key_of(t) else None
+            label = self.label_col(link.target) if link and len(link.columns) == 1 else ""
+            if not label:
+                add(c, frame[c], f"{t.name}.{c}")
+                continue
+            target = link.target
+            words, whole = _without_key_words(c), re.sub(r"[_\s]+", " ", target.name)
+            if not words or (whole.lower().startswith(words.lower()) and len(whole) > len(words) + 2):  # "EngID" that leads to Engineers
+                words = whole
+            inner = {x: k for x, k in self.links(target).items() if len(k.columns) == 1 and k.target not in (t, target) and self.label_col(k.target)}
+            few = [x for x in self._useful(target) if x not in inner and x not in (label, target.key) and not SECRET.search(full_words(x)) and self._has_letters(target, x)
+                   and len(set(map(str, self.schema.sample(target, x)))) <= 40 and not self._is_empty(target, x)][:4]
+            got = self._lookup(frame, [c], link, {"@name": label, **{f"={x}": x for x in few}, **{f"@{x}": x for x in inner}})
+            if got["@name"].isna().all():
+                add(c, frame[c], f"{t.name}.{c}")
+                continue
+            add(words, got["@name"], self.source_name(target, label))
+            for x in few:
+                add(f"{words} {x}", got[f"={x}"], f"{target.name}.{x}")
+            for x, k in inner.items():
+                names = self._lookup(got, [f"@{x}"], k, {"@name": self.label_col(k.target)})["@name"]
+                add(f"{words} {_without_key_words(x) or k.target.name}", names, self.source_name(k.target, self.label_col(k.target)))
+        return pd.DataFrame(out, index=frame.index), origin
 
     def _sales(self, sold: pd.DataFrame, names: Dict[str, str]) -> ImportedTable:
         minus = sold["__kind"] == "return"

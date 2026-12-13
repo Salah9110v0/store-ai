@@ -495,7 +495,8 @@ def build_table(name: str, body: pd.DataFrame, header: List[Any], roles: List[st
     currency = next((symbol for symbol, rx in _CURRENCY_NAMES if re.search(rx, written, re.IGNORECASE)), "")
     table = ImportedTable(name=name, frame=frame, columns=columns, notes=notes, currency=currency)
     _finish_shop_table(table)
-    if not table.kind:  # not shop data: leave the names as the file has them
+    expenses = table.kind == "purchases" and not {"product", "code", "supplier"} & {c["role"] for c in table.columns}
+    if not table.kind or expenses:  # not shop data: leave the names as the file has them
         used = set()
         for i, c in enumerate(table.columns):
             own_name = _clean_name(c["original"], i, used)
