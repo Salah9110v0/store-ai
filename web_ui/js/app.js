@@ -751,6 +751,10 @@
       const kpis = await pyApi.get_kpis();
       if (typeof kpis.currency_symbol === 'string') currentCurrencySymbol = kpis.currency_symbol;
       if (kpis.branding) applyBrandingState(kpis.branding);
+      // شاشة النواقص وأوامر الشراء للمحلات فقط
+      const stockTab = document.querySelector('[data-tab="tab-low-stock"]');
+      if (stockTab) stockTab.classList.toggle('hidden', kpis.is_shop === false);
+      if (kpis.is_shop === false && activeTab === 'tab-low-stock') switchTab('tab-chat');
       if (kpis.period_comparison) renderPeriodComparison(kpis.period_comparison, kpis.currency_symbol || '');
       if (kpis.privacy) applyPrivacyHeaderBadge(kpis.privacy);
 
@@ -1393,6 +1397,13 @@
     if (!pyApi || typeof Chart === 'undefined') return;
     try {
       const data = await pyApi.get_charts_data();
+      for (const [id, chart] of [['title-chart-trend', data.sales_trend], ['title-chart-top', data.top_products], ['title-chart-categories', data.categories]]) {
+        const heading = document.getElementById(id);
+        if (heading) {
+          heading.dataset.store ??= heading.textContent;
+          heading.textContent = (chart && chart.title) || heading.dataset.store;
+        }
+      }
       renderTrendChart(data.sales_trend);
       renderTopProductsChart(data.top_products);
       renderCategoriesChart(data.categories);
@@ -1416,7 +1427,7 @@
       data: {
         labels: trend.labels || [],
         datasets: [{
-          label: `المبيعات (${currentCurrencySymbol || ''})`,
+          label: trend.title || `المبيعات (${currentCurrencySymbol || ''})`,
           data: trend.data || [],
           borderColor: '#0A84FF',
           backgroundColor: 'rgba(10, 132, 255, 0.15)',
@@ -1457,7 +1468,7 @@
       data: {
         labels: top.labels || [],
         datasets: [{
-          label: 'القطع المباعة',
+          label: top.title || 'القطع المباعة',
           data: top.data || [],
           backgroundColor: '#30D158',
           borderRadius: 6

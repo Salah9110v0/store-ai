@@ -13,6 +13,7 @@ from backend.ai.intent_analyzer import IntentAnalyzer, normalize_arabic
 from backend.ai.advisor import GREETING_REPLY, build_advice, is_advice_question, is_greeting
 from backend.ai.metric_query import MetricQueryEngine, asks_for_one_number
 from backend.ai.table_query import TableQueryEngine
+from backend.ai.translations import Translations
 from backend.ai.schema_profiler import SchemaProfiler
 from backend.ai.sql_builder import SQLBuilder
 from backend.ai.chart_advisor import ChartAdvisor
@@ -40,7 +41,8 @@ class StoreAIEngine:
         self.runtime = LLMRuntime(ollama_url=ollama_url, model_name=model_name)
         self.intent_analyzer = IntentAnalyzer()
         self.metrics = MetricQueryEngine(self.db)
-        self.any_table = TableQueryEngine(self.db, skip_fn=lambda: self.metrics.own_tables())
+        self.translations = Translations()
+        self.any_table = TableQueryEngine(self.db, skip_fn=lambda: self.metrics.own_tables(), dictionary_fn=lambda: self.translations.words)
         self.sql_builder = SQLBuilder(
             db=self.db,
             intent_analyzer=self.intent_analyzer,
@@ -66,7 +68,7 @@ class StoreAIEngine:
             retry_sql_fn=lambda p, sql, err: self.retry_sql_with_llm(p, sql, err),
             metrics=self.metrics,
         )
-        self.formatter = ReportFormatter(currency_fn=lambda: self.detect_currency_symbol(), examples_fn=self.example_questions)
+        self.formatter = ReportFormatter(currency_fn=lambda: self.detect_currency_symbol(), examples_fn=self.example_questions, is_shop_fn=lambda: not self.any_table.covers_everything())
 
     def example_questions(self) -> List[str]:
         return self.metrics.example_questions() or self.any_table.example_questions()
@@ -124,7 +126,15 @@ class StoreAIEngine:
         return self.profiler.detect_currency_symbol(tables=tables)
 
     def profile_database(self, force_refresh: bool = False) -> Dict[str, Any]:
-        return self.profiler.profile_database(force_refresh=force_refresh)
+        profile = self.profiler.profile_database(force_refresh=force_refresh)
+        try:
+            unknown = self.translations.missing(self.any_table.foreign_texts())
+            llama = self._get_llama() if unknown else None
+            if llama:
+                self.translations.learn(unknown, lambda messages, size: self._safe_chat_completion(llama, messages=messages, max_tokens=size, temperature=0))
+        except Exception as e:
+            print(f"[StoreAI] translation note: {type(e).__name__}: {e}")
+        return profile
 
     def extract_and_update_entities(self, prompt: str):
         self.intent_analyzer.extract_and_update_entities(prompt)

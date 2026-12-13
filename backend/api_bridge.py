@@ -115,6 +115,7 @@ class StoreAPIBridge:
             comparison = self.commercial.compute_period_comparison(self.dc)
             return {
                 "cards": cards,
+                "is_shop": not self.ai.any_table.covers_everything(),
                 "system_title": brand["effective_title"] if brand.get("company_name") else profile.get("system_title", "لوحة إدارة المتجر الذكية"),
                 "system_subtitle": brand["effective_subtitle"] if brand.get("subtitle") else profile.get("system_subtitle", "Store AI Executive Assistant"),
                 "currency_symbol": curr,
@@ -367,6 +368,8 @@ class StoreAPIBridge:
     def get_charts_data(self) -> Dict[str, Any]:
         """تجهيز بيانات الرسوم البيانية المتكيفة مع أي جدول (المبيعات أو الألعاب أو المخزون العام)"""
         charts = self._sales_charts()
+        if not charts and not self.ai.metrics.example_questions():
+            charts = self.ai.any_table.charts()
         if charts:
             return charts
 
@@ -1306,9 +1309,9 @@ class StoreAPIBridge:
             if top_p.get("labels") and top_p.get("data"):
                 pdf.set_font("ArabicDoc", "B", 12)
                 pdf.set_text_color(15, 23, 42)
-                pdf.cell(0, 8, f"{next(number)}: أعلى الأصناف حركةً ومبيعاً", new_x="LMARGIN", new_y="NEXT", align="R")
+                pdf.cell(0, 8, f"{next(number)}: {top_p.get('title') or 'أعلى الأصناف حركةً ومبيعاً'}", new_x="LMARGIN", new_y="NEXT", align="R")
                 top_rows = [[lbl, val] for lbl, val in list(zip(top_p["labels"], top_p["data"]))[:8]]
-                self._write_rtl_pdf_table(pdf, ["الصنف", "الإجمالي / الكمية"], top_rows)
+                self._write_rtl_pdf_table(pdf, ["الاسم" if top_p.get("title") else "الصنف", "الإجمالي / الكمية"], top_rows)
                 pdf.ln(3)
 
             # 4. تنبيهات رادار التدقيق

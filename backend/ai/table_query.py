@@ -112,7 +112,8 @@ class _Table:
 
     def __init__(self, name: str, columns: List[_Column], rows: int):
         self.name, self.columns, self.rows = name, columns, rows
-        self.title = arabic_label(_spaced(name))
+        self.name_text = _spaced(name)
+        self.title = arabic_label(self.name_text)
         texts = [c for c in columns if c.kind == "text"]
         unique = [c for c in texts if c.distinct >= rows * 0.95 and rows]
         named = [c for c in texts if c.is_name]
@@ -181,6 +182,17 @@ class TableQueryEngine:
             self._tables = self._learn(words)
         return self._tables
 
+    def foreign_texts(self) -> List[str]:
+        """Names and values that may need an Arabic word."""
+        out = []
+        for t in self.tables():
+            out.append(t.name_text)
+            for c in t.columns:
+                if not c.borrowed:
+                    out.append(_spaced(c.name))
+                    out += [v for v, _ in c.values] if c.distinct <= 30 and not c.is_name and c is not t.label else []
+        return out
+
     def covers_everything(self) -> bool:
         """No sales and no stock in this data, so the reports made for shops have nothing to say about it."""
         kinds = {t["kind"] for t in self.db.imported_tables}
@@ -211,15 +223,15 @@ class TableQueryEngine:
                     _, values, err = self.db.execute_query(f"SELECT DISTINCT {self.q(n)} AS v FROM {self.q(name)} WHERE {self.q(n)} IS NOT NULL")
                     c.values = [] if err else [(str(v["v"]), word_list(v["v"])) for v in values if 0 < len(str(v["v"]).strip()) <= 80]
                 c.borrowed = (name, n) in origin and re.sub(r"\W", "_", origin[name, n]) != name
-                c.synonyms = {w for text in words.get("columns", {}).get(f"{name}.{n}", []) for w in word_list(text)[:1]}
+                c.synonyms = _translated(words, _spaced(n))
                 shared = Counter(w for _, tokens in c.values for w in set(tokens) if len(w) > 2 and not w.isdigit())
                 c.synonyms |= {w for w, times in shared.items() if times >= 4 and times > len(c.values) * 0.6 and w not in NOT}  # "مشروع" in "مشروع الجسر"
                 stored = {v for v, _ in c.values}
-                for value, others in words.get("values", {}).get(f"{name}.{n}", {}).items():
-                    c.values += [(value, word_list(o)) for o in others if value in stored and word_list(o)]
+                if c.distinct <= 30 and not c.is_name:
+                    c.values += [(v, word_list(o)) for v in stored for o in words.get(v.strip().lower(), [])]
                 columns.append(c)
             table = _Table(name, columns, rows)
-            table.synonyms = {w for text in words.get("tables", {}).get(name, []) for w in word_list(text)[:1]}
+            table.synonyms = {w for arabic in words.get(table.name_text.lower(), []) for w in word_list(arabic)[:1]}  # the thing itself comes first
             out.append(table)
         return out
 
@@ -803,6 +815,36 @@ class TableQueryEngine:
             print(f"[StoreAI] table overview note: {type(e).__name__}: {e}")
             return []
 
+    def charts(self, currency: str = "") -> Optional[Dict[str, Any]]:
+        """The three charts of the first page for data without sales: over time, by name, and by group."""
+        table = self._main_table()
+        if table is None:
+            return None
+        amount = next(iter(sorted((c for c in table.of("number") if c.money or not any(forms(w) & {"عدد", "count", "number"} for w in c.words)), key=lambda c: (not c.money, c.rate))), None)
+        word = "" if amount is None else "متوسط" if amount.rate else "مجموع"
+        measure = f"{word} {amount.label}" if amount else f"عدد {table.title}"
+        value = f"ROUND({'AVG' if amount.rate else 'SUM'}({self.q(amount.name)}), 2)" if amount else "COUNT(*)"
+
+        def chart(expr: str, title: str, order: str, limit: int) -> Dict[str, Any]:
+            sql = f"SELECT {expr} AS label, {value} AS v FROM {self.q(table.name)} WHERE {expr} IS NOT NULL GROUP BY {expr} ORDER BY {order}"
+            _, rows, err = self.db.execute_query(format_limit_query(sql, limit, self.dialect))
+            rows = [] if err else [r for r in rows if r["v"] is not None]
+            return {"labels": [str(r["label"])[:24] for r in rows], "data": [float(r["v"]) for r in rows], "title": title}
+
+        blank = {"labels": [], "data": [], "title": ""}
+        dates = table.of("date")
+        trend = chart(self._date_start(self.q(dates[0].name), 7), f"{measure} حسب الشهر", "label DESC", 12) if dates else {**blank, "title": "ما في عمود تاريخ بالبيانات"}
+        trend["labels"].reverse()
+        trend["data"].reverse()
+        groups = sorted((c for c in table.of("text") if 2 <= c.distinct <= 40 and c is not table.label), key=lambda c: (c.borrowed, c.distinct))
+        wide = next((c for c in ([table.label] if table.label else []) + groups[::-1] if c.distinct > 6), None) or next(iter(groups[1:2]), None)
+        split = next((c for c in groups if c is not wide), None)
+        return {
+            "sales_trend": trend,
+            "top_products": chart(self.q(wide.name), f"الأعلى: {measure} حسب {wide.label}", "v DESC", 6) if wide else blank,
+            "categories": chart(self.q(split.name), f"{measure} حسب {split.label}", "v DESC", 6) if split else blank,
+        }
+
     def example_questions(self) -> List[str]:
         """Questions this data can answer, built from its own names. Each one is tried first."""
         table = self._main_table()
@@ -817,6 +859,10 @@ class TableQueryEngine:
             out += [f"{word} {numbers[0].label} حسب {g.label}" for g in groups[:2]] + [f"أعلى {re.sub('^ال', '', numbers[0].label)}"]
             out += [f"{word} {numbers[0].label} حسب الشهر"] if table.of("date") else []
         return [q for q in dict.fromkeys(out) if self.answer(q)][:6]
+
+
+def _translated(words: Dict[str, List[str]], text: str) -> Set[str]:
+    return {w for arabic in words.get(text.lower(), []) for w in word_list(arabic) if len(w) > 2 and not forms(w) & PLAIN_WORDS}
 
 
 def _spaced(name: str) -> str:

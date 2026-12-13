@@ -45,13 +45,13 @@ _GROUPS = """
 هاتف تلفون جوال موبايل phone mobile tel
 زبون زبائن زباين عميل عملاء customer client buyer
 مريض مرضي patient
-طبيب طبيبه اطباء دكتور دكتوره دكاتره د doctor dr physician
+طبيب اطباء طبيبه دكتور دكتوره دكاتره د doctor dr physician
 موعد مواعيد حجز حجوزات appointment booking reservation
 زياره زيارات visit
 تشخيص diagnosis
 علاج دواء ادويه treatment medicine drug
 طالب طلاب طلبه طالبه تلميذ تلاميذ student pupil learner
-معلم معلمه معلمين مدرس مدرسين استاذ اساتذه teacher instructor tutor
+معلم معلمين معلمه مدرس مدرسين استاذ اساتذه teacher instructor tutor
 صف صفوف شعبه class grade classroom
 ماده مواد مساق مساقات كورس دوره دورات subject course
 علامه علامات درجه درجات نتيجه نتائج mark score result gpa
@@ -279,6 +279,7 @@ def arabic_label(text: str) -> str:
         arabic = [g for g in _GROUP_WORDS[group] if is_arabic(g) and "_" not in g]
         plural = w != _english_stem(w) and len(arabic) > 1
         word = arabic[1 if plural else 0]
+        word = re.sub(r"^ا(?=\w\wا\w$)", "أ", word) if plural else word  # أقسام، أطباء
         out.append(_SPELLING.get(word) if word in _SPELLING and len(words) == 1 or word in ("مرضي", "انثي", "شكوي") else re.sub(r"ه$", "ة", word))
     return " ".join(w for w in reversed(out) if w)
 

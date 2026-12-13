@@ -114,8 +114,10 @@ def translate_column_label(col: str, header_map: Dict[str, str]) -> str:
 class ReportFormatter:
     """Formats query rows into metrics, bilingual tables, a factual summary, and UI display modes."""
 
-    def __init__(self, currency_fn: Optional[Callable[[], str]] = None, examples_fn: Optional[Callable[[], List[str]]] = None):
+    def __init__(self, currency_fn: Optional[Callable[[], str]] = None, examples_fn: Optional[Callable[[], List[str]]] = None,
+                 is_shop_fn: Optional[Callable[[], bool]] = None):
         self._examples_fn = examples_fn or (lambda: [])
+        self._is_shop_fn = is_shop_fn or (lambda: True)
         self._currency_fn = currency_fn or (lambda: "")
 
     @staticmethod
@@ -168,6 +170,8 @@ class ReportFormatter:
             "product_inventory": ["كشف النواقص", "شو أكثر صنف مبيعاً؟", "شو الأصناف اللي ما انباعت آخر 30 يوم؟"],
         }
         default = ["كم مبيعات آخر 7 أيام؟", "مبيعات كل فرع", "شو أكثر صنف مبيعاً؟", "كشف النواقص"]
+        if not self._is_shop_fn():
+            by_scenario, default = {}, self._examples_fn()
         asked = normalize_arabic(prompt).strip("؟? ")
         picked = [q for q in by_scenario.get(scenario, default) + default if normalize_arabic(q).strip("؟? ") != asked]
         return list(dict.fromkeys(picked))[:3]

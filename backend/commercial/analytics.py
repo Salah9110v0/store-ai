@@ -464,7 +464,9 @@ class CommercialAnalytics:
                 )
 
         aud_sum = audit.get("summary", {})
-        if aud_sum.get("total_alerts", 0) > 0:
+        if ai_engine and ai_engine.any_table.covers_everything():
+            pass  # no items to price or reorder in this data
+        elif aud_sum.get("total_alerts", 0) > 0:
             frozen = "" if hide_costs else f"، بقيمة مخزون بطيء الحركة تبلغ {aud_sum['frozen_capital']:,.2f} {curr}".rstrip()
             highlights.append(f"رادار التدقيق رصد {aud_sum['total_alerts']} ملاحظة ({aud_sum['critical']} حرجة){frozen}.")
         else:
