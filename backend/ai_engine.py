@@ -11,7 +11,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from backend.data_connector import UniversalDataConnector
 from backend.ai.llm_runtime import LLMRuntime
 from backend.ai.intent_analyzer import IntentAnalyzer, normalize_arabic
-from backend.ai.advisor import GREETING_REPLY, build_advice, is_advice_question, is_greeting
+from backend.ai.advisor import GREETING_REPLY, build_advice, build_item_report, is_advice_question, is_greeting
 from backend.ai.metric_query import MetricQueryEngine, asks_for_one_number
 from backend.ai.table_query import TableQueryEngine
 from backend.ai.english import is_english, question_to_arabic, report_to_english
@@ -259,10 +259,11 @@ class StoreAIEngine:
         currency = self.detect_currency_symbol()
 
         report = None
-        if is_advice_question(user_prompt):
+        advice = build_item_report(self.db, self.metrics, user_prompt, currency)
+        if advice is None and is_advice_question(user_prompt):
             advice = build_advice(self.db, self.metrics, currency)
-            if advice:
-                report = self.formatter.format_advice_report(user_prompt, advice)
+        if advice:
+            report = self.formatter.format_advice_report(user_prompt, advice)
         if report is None:
             last_shop = None if (self.last_metric_spec or {}).get("table") else self.last_metric_spec
             shop = not self.any_table.covers_everything()  # otherwise a price list of teeth would pass for goods

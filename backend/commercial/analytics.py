@@ -195,7 +195,7 @@ class CommercialAnalytics:
                         "title": f"{r.get('item_name')}",
                         "detail": f"سعر البيع ({p_v:,.2f}) مقابل التكلفة ({c_v:,.2f}) | الفرق: {diff:,.2f} {curr}".strip(),
                         "impact_value": round(abs(diff) * max(1, q_v), 2),
-                        "suggested_question": f"حلل هامش ربح الصنف {r.get('item_name')}",
+                        "suggested_question": f"شو هامش ربح الصنف {r.get('item_name')}",
                     })
                 break
 
@@ -255,7 +255,7 @@ class CommercialAnalytics:
                                     "title": f"{ir.get('item_name')}",
                                     "detail": f"رصيد {int(q_v)} قطعة بلا سحب حديث — يجمد {cap:,.2f} {curr}".strip(),
                                     "impact_value": cap,
-                                    "suggested_question": f"اقترح خطة تصفية وعروض للصنف {ir.get('item_name')}",
+                                    "suggested_question": f"شو وضع الصنف {ir.get('item_name')}؟",
                                 })
             else:
                 src = self._find_sales_source(dc)
@@ -327,7 +327,7 @@ class CommercialAnalytics:
                                                 "title": f"{ir.get('item_name')}",
                                                 "detail": f"رصيد {int(q_v)} قطعة بلا مبيعات حديثة — يجمد {cap:,.2f} {curr}".strip(),
                                                 "impact_value": cap,
-                                                "suggested_question": f"كيف نصرف المخزون الراكد من {ir.get('item_name')}؟",
+                                                "suggested_question": f"شو وضع الصنف {ir.get('item_name')}؟",
                                             })
         except Exception:
             pass
@@ -344,7 +344,7 @@ class CommercialAnalytics:
                     "title": "انخفاض المبيعات الأسبوعية عن الأسبوع السابق",
                     "detail": f"الأسبوع الأخير {wk['current']:,.2f} مقابل {wk['previous']:,.2f} {curr}".strip(),
                     "impact_value": round(abs(wk["previous"] - wk["current"]), 2),
-                    "suggested_question": "لماذا انخفضت المبيعات في الفترة الأخيرة مقارنة بالسابقة؟",
+                    "suggested_question": "ليش نزلت المبيعات آخر 7 أيام؟",
                 })
 
         # ترتيب التنبيهات حسب الخطورة ثم الأثر المالي والاكتفاء بأهم 20 تنبيه للوضوح

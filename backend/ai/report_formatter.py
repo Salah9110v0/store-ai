@@ -568,7 +568,7 @@ class ReportFormatter:
 
     def format_advice_report(self, user_prompt: str, advice: Dict[str, Any]) -> Dict[str, Any]:
         return self._payload(
-            title="نصائح مبنية على أرقام المحل", prompt=user_prompt, scenario="advisory", format_type="advisory",
+            title=advice.get("title") or "نصائح مبنية على أرقام المحل", prompt=user_prompt, scenario="advisory", format_type="advisory",
             answered_by="advice", sql_query=advice["sql"], deep_analysis=advice["summary"],
             advisory_info={"summary": advice["summary"], "actions": advice["actions"]}, row_count=len(advice["actions"]),
             suggested_questions=["ليش نزلت المبيعات؟", "كشف النواقص", "شو الأصناف اللي ما انباعت آخر 30 يوم؟"],

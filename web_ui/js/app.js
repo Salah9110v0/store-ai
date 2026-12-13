@@ -2678,7 +2678,7 @@
             <td><span class="audit-sev-badge ${sevCls}">${escapeHtml(al.badge || 'تنبيه')}</span></td>
             <td style="font-weight: 600;">${escapeHtml(al.title || '')}</td>
             <td style="color: var(--text-secondary); font-size: 12px;">${escapeHtml(al.detail || '')}</td>
-            <td><button type="button" class="btn-audit-ask">تحليل بالـ AI</button></td>
+            <td><button type="button" class="btn-audit-ask">شوف التحليل</button></td>
           `;
           const askBtn = tr.querySelector('.btn-audit-ask');
           if (askBtn) {

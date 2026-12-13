@@ -1098,14 +1098,33 @@ class MetricQueryEngine:
             left = [x for i, x in enumerate(left) if i not in covered]
         return filters, repeated
 
+    def _take_full_name(self, toks: List[str]) -> Tuple[List[str], str]:
+        """An item written with its whole name: "4-5" and "PCIe 4.0" in it are neither limits nor dates."""
+        if len(toks) < 4:
+            return toks, ""
+        if "full names" not in self._values:
+            names: Dict[str, List[str]] = {}
+            for value, _ in self._field_values("product"):
+                names.setdefault(" ".join(_tokens(value)), []).append(value)
+            self._values["full names"] = sorted(((n, v[0]) for n, v in names.items() if len(v) == 1 and n.count(" ") >= 2), key=lambda x: -len(x[0]))
+        text = f" {' '.join(toks)} "
+        for name, value in self._values["full names"]:
+            if f" {name} " in text:
+                return text.replace(f" {name} ", " ", 1).split(), value
+        return toks, ""
+
     def parse(self, prompt: str, last: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
         if not self._load() or not (self._source.sales or self._source.stock):
             return None
-        toks = _tokens(prompt)
+        toks, item = self._take_full_name(_tokens(prompt))
         if not toks or len(toks) > 22:
             return None
         text = " ".join(toks)
         text = re.sub(r"\b(\d+) (?:الاف|الف)\b", lambda m: m[1] + "000", text)
+        if any(f in TREND_WORDS for w in toks for f in _forms(w)):  # "بالفترة الأخيرة مقارنة بالسابقة" is what a change means anyway
+            text = re.sub(r"(?:\b(?:في|خلال) )?\b(?:ب|هال)?(?:ال)?(?:فتره|مده) (?:ال)?(?:اخيره|حاليه)\b", " ", text)
+            text = re.sub(r"\b(?:مقارنه |مقابل |عن |من |مع )?(?:ب)?(?:(?:ال)?(?:فتره|مده) )?(?:ال)?(?:سابقه|قبلها)\b(?<!السنه السابقه)", " ", text)
+            text = re.sub(r"\s+", " ", text).strip()
         text = re.sub(rf"\b(من|فوق|تحت) (?:ال)?({'|'.join(ROUND_NUMBERS)})\b", lambda m: f"{m[1]} {ROUND_NUMBERS[m[2]]}", text)
         text = re.sub(r"\b(من|فوق|تحت) (قطع|حب|صنف|منتج)(?:تين|ين)\b", lambda m: f"{m[1]} 2 {m[2]}{'ه' if m[2] in ('قطع', 'حب') else ''}", text)
         text = re.sub(r"\b(ال)?تا(ني|لت)\b", lambda m: (m[1] or "") + ("ثاني" if m[2] == "ني" else "ثالث"), text)
@@ -1301,7 +1320,7 @@ class MetricQueryEngine:
             matched = self._match_entities([w for _, w in leftovers], {"city", "customer_city"})  # "أكثر زبون ربح بمرج الحمام"
         if matched is None:
             return None
-        filters, repeated = {**matched[0], **lives, **({"hour": hours} if hours else {})}, matched[1]
+        filters, repeated = {**matched[0], **lives, **({"hour": hours} if hours else {}), **({"product": [item]} if item else {})}, matched[1]
         if where_word and not attribute and set(filters) == {"branch"} and not metrics:
             attribute = "موقع"
         if attribute:
