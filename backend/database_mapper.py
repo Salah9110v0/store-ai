@@ -811,7 +811,7 @@ class DatabaseMapper:
                     buys = self.table("المشتريات", bought.reset_index(drop=True).rename(columns={} if "supplier" in bought else {"customer": "supplier"}), names)
                     buys.kind = "purchases"
                     tables.append(buys)
-        documents = {x for c in candidates for x in (c["lines"], c["head"].target if c["head"] else None) if x}
+        documents = {x for c in candidates if not (c is sale and sale["lines"] is None) for x in (c["lines"], c["head"].target if c["head"] else None) if x}
         items = self.items(sale["product"] if sale else None)
         if items is not None and (sale or (items.kind == "stock" and len(self.used) > 1)):  # one plain item table is already easy to ask
             tables.append(items)
@@ -865,9 +865,12 @@ class DatabaseMapper:
                    and len(set(map(str, self.schema.sample(target, x)))) <= 40 and not self._is_empty(target, x)][:4]
             if not label:  # a room has a number and a kind, no name
                 add(c, frame[c], f"{t.name}.{c}")
-                got = self._lookup(frame, [c], link, {f"={x}": x for x in few}) if few else {}
+                got = self._lookup(frame, [c], link, {**{f"={x}": x for x in few}, **{f"@{x}": x for x in inner}}) if few or inner else {}
                 for x in few:
                     add(f"{words} {x}", got[f"={x}"], f"{target.name}.{x}")
+                for x, k in inner.items():  # the client of the policy of a claim
+                    add(_without_key_words(x) or k.target.name, self._lookup(got, [f"@{x}"], k, {"@name": self.label_col(k.target)})["@name"],
+                        self.source_name(k.target, self.label_col(k.target)))
                 continue
             got = self._lookup(frame, [c], link, {"@name": label, **{f"={x}": x for x in few}, **{f"@{x}": x for x in inner}})
             if got["@name"].isna().all():

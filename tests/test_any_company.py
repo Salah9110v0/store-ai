@@ -6,11 +6,14 @@ import pytest
 
 import company_databases
 import company_more
+import company_more2
+import company_more3
 import company_shapes
 from backend.ai.table_query import TableQueryEngine
 from backend.ai_engine import StoreAIEngine
 from backend.data_connector import UniversalDataConnector
 
+MORE = {**company_more.DATA, **company_more2.DATA, **company_more3.DATA}
 FILES = [(name, q, want) for name, (_, _, questions) in company_shapes.COMPANIES.items() for q, want in questions]
 BASES = [(name, q, want) for name, (_, questions) in company_databases.DATABASES.items() for q, want in questions if want is not None]
 
@@ -24,7 +27,7 @@ def engines(tmp_path_factory):
         def open_one(name, kind):
             if (name, kind) not in made:
                 path = str(folder / f"{name}.{'xlsx' if kind == 'excel' else 'db'}")
-                more = company_more.DATA.get(name)
+                more = MORE.get(name)
                 if kind == "excel" and more is not None:
                     more.to_excel(path, index=False)
                 elif kind == "excel":
@@ -56,9 +59,9 @@ def test_linked_tables(engines, name, question, expected):
     assert answer and company_shapes.is_right(expected, answer["rows"]), answer and answer["summary"]
 
 
-@pytest.mark.parametrize("name,question,expected", company_more.Q)
+@pytest.mark.parametrize("name,question,expected", company_more.Q + company_more2.Q + company_more3.Q)
 def test_companies_met_later(engines, name, question, expected):
-    kind = "sqlite" if isinstance(company_more.DATA[name], dict) else "excel"
+    kind = "sqlite" if isinstance(MORE[name], dict) else "excel"
     answer = engines(name, kind).answer(question)
     assert answer and company_shapes.is_right(expected, answer["rows"]), answer and answer["summary"]
 
@@ -66,9 +69,11 @@ def test_companies_met_later(engines, name, question, expected):
 @pytest.mark.parametrize("name,question", [
     ("workshop", "أكثر عطل مكلف"), ("workshop", "كم سيارة بي ام دخلت؟"), ("workshop", "كم مصروف البنزين؟"), ("charity", "كم وصلنا تبرعات عينية؟"),
     ("charity", "مين أكثر واحد تطوع؟"), ("library", "كم كتاب ضاع؟"), ("library", "كم كتاب بالإنجليزي؟"), ("hotel", "كم ضيف من إيطاليا؟"),
+    ("helpdesk", "أكثر قسم بيفتح تذاكر"), ("helpdesk", "كم تذكرة عن السيرفر؟"), ("calls", "كم مكالمة زعل فيها الزبون؟"), ("farm", "كم شجرة عنا؟"),
+    ("farm", "كم كيلو تفاح قطفنا؟"), ("bakery", "كم كعك بعنا؟"), ("insurance", "كم بوليصة سفر؟"), ("training", "أكثر دورة عليها إقبال"),
     ("hotel", "أكثر غرفة فيها مشاكل"), ("hotel", "كم غرفة فيها مسبح؟")])
 def test_missing_things_are_not_guessed(engines, name, question):
-    kind = "sqlite" if isinstance(company_more.DATA[name], dict) else "excel"
+    kind = "sqlite" if isinstance(MORE[name], dict) else "excel"
     answer = engines(name, kind).answer(question)
     assert answer is None, answer["summary"]
 

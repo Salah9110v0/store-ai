@@ -65,7 +65,7 @@ _GROUPS = """
 وجهه destination
 وزن اوزان weight kg
 مسافه distance km
-رسوم رسم اجره fee charge
+رسوم رسم اجره اجور fee charge
 مبلغ مبالغ قيمه amount value sum
 سعر اسعار ثمن price rate
 تكلفه كلفه تكاليف cost
@@ -78,6 +78,7 @@ _GROUPS = """
 رصيد ارصده balance
 دين ديون ذمه ذمم debt due outstanding
 دفعه دفعات دفع سداد payment installment
+مسدد مسدده مدفوع مدفوعه paid settled
 بند بنود line
 صنف اصناف منتج منتجات سلعه product item article
 كميه كميات عدد quantity qty count
@@ -89,6 +90,7 @@ _GROUPS = """
 غرفه غرف room bedroom
 مساحه مساحات area size sqm
 ايجار ايجارات اجار rent rental
+قاعه قاعات hall room
 طابق طوابق دور floor
 بدايه بدء بلش بدا start begin started opening
 نهايه انتهاء ينتهي خلص بيخلص end expiry expire finish deadline
@@ -103,7 +105,7 @@ _GROUPS = """
 تذكره تذاكر شكوي شكاوي بلاغ ticket complaint issue case
 مهمه مهام task todo
 ساعه ساعات hour
-دقيقه دقائق minute
+دقيقه دقائق minute min mins
 مده فتره duration period
 فرع فروع معرض branch store shop outlet
 مستودع مستودعات مخزن warehouse depot
@@ -115,7 +117,7 @@ _GROUPS = """
 اله الات ماكينه ماكينات جهاز اجهزه machine equipment device
 صيانه maintenance repair
 عطل اعطال fault failure breakdown
-انتاج production output
+انتاج انتجنا انتجت انتج ينتج بينتج منتجه production output produced
 تالف هالك عيوب defect scrap damaged waste
 رحله رحلات trip flight journey
 مسافر مسافرين راكب ركاب passenger traveler
@@ -142,7 +144,7 @@ _GROUPS = """
 بريد ايميل email mail
 متاخر متاخره متاخرات تاخر تاخير late delayed overdue delay
 راجع مرجع مرتجع مرتجعه مرتجعات ارجاع رجع رجعت returned return
-مسلم مسلمه توصلت واصله delivered
+مسلم مسلمه توصلت واصله وصل وصلت تسليم انسلم delivered
 ملغي ملغيه ملغاه الغاء انلغت انلغي cancelled canceled cancel
 مكتمل مكتمله منجز منجزه مخلص خالص completed complete done finished closed
 معلق معلقه قيد انتظار منتظر pending waiting hold
@@ -209,7 +211,11 @@ _GROUPS = """
 مقعد مقاعد كرسي seat
 وثيقه وثائق بوليصه policy
 مطالبه مطالبات claim
-محصول محاصيل crop harvest
+محصول محاصيل crop
+حصاد قطاف قطف قطفه قطفنا حصد حصدنا harvest
+ري ريها سقايه irrigation
+دونم دنم dunum
+حقل حقول field
 مزرعه مزارع farm
 حيوان حيوانات animal livestock
 ورديه ورديات مناوبه مناوبات shift
@@ -233,9 +239,22 @@ _GROUPS = """
 حمله حملات campaign
 مكالمه مكالمات اتصال call
 وكيل وكلاء مندوب مندوبين agent representative
+موظف موظفين agent operator cashier
+محلوله انحلت انحل حل محلول resolved solved fixed
+استفسار استفسارات inquiry enquiry query
+طلب طلبات طلبيه توصيله توصيلات توصيل delivery
 قناه قنوات channel
 متطوع متطوعين volunteer
 فعاليه فعاليات حدث event
+طابعه طابعات printer
+شبكه شبكات انترنت network internet
+برنامج برامج برمجيات software application
+عالي عاليه مرتفع مرتفعه high
+قسط اقساط premium installment
+بوليصه بوالص وثيقه تامين policy insurance
+سكر سكرها سكروها تسكر انقفل اغلق closed
+مشكله مشاكل ticket issue problem
+استهلاك مستهلك consumption usage
 حضور دوام attendance
 اصل اصول asset
 تفتيش inspection
@@ -314,6 +333,7 @@ def forms(word: str) -> FrozenSet[str]:
         return frozenset({word, _english_stem(word)})
     out = {word} | {word[len(p):] for p in PREFIXES if word.startswith(p) and len(word) - len(p) >= 2 + (len(p) == 1)}
     out |= {f[: -len(s)] for f in list(out) for s in SUFFIXES if f.endswith(s) and len(f) - len(s) >= 3}
+    out |= {f[:-1] + "ه" for f in list(out) if f.endswith("ت") and len(f) >= 4 and f + "ها" in word + " " + word[1:]}  # "أولويتها" is "أولوية"
     return frozenset(out)
 
 

@@ -199,7 +199,7 @@ def test_sales_without_an_item_list_still_know_prices_and_stopped_items(connect)
     assert 2.9 in engine.answer("كم سعر شاي ليبتون؟", None, "")["rows"][0].values()
     rows = engine.answer("شو الأصناف اللي ما انباعت آخر 30 يوم؟", None, "")["rows"]
     assert [r["product_name"] for r in rows] == ["شاي ليبتون"]
-    assert "ما فيه كميات المخزون" in engine.missing_data_note("كشف النواقص")
+    assert "ما لقيت فيها كميات المخزون" in engine.missing_data_note("كشف النواقص")
     assert "سعر التكلفة" in engine.missing_data_note("كم ربحنا؟")
     assert dc.check_low_stock() == [] and "كشف النواقص" not in engine.example_questions()
 

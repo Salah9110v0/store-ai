@@ -5,6 +5,7 @@ question is matched against that description word by word, and SQL is built from
 matches nothing stops the engine, so it never answers half of a question.
 """
 import re
+from functools import lru_cache
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -16,8 +17,14 @@ from sqlalchemy import inspect
 from backend.lexicon import MONEY, PREFIXES, RATES, arabic_label, forms, is_any, is_arabic, similarity, word_list
 from backend.ai.metric_query import NUMBER_WORDS, ROUND_NUMBERS, STOPWORDS, MetricQueryEngine, _parse_iso, _Period
 from backend.arabic_text import normalize_arabic
+from backend.table_importer import _SHORT_WORDS
 from backend.ai.schema_profiler import format_limit_query, get_sql_dialect
 
+SHORT_NAMES = {**{k: v for k, v in _SHORT_WORDS.items() if k not in ("sal", "min", "max", "mat", "art", "str", "ret")},
+               "dlv": "delivery", "dlvr": "delivery", "drv": "driver", "cod": "cash", "proj": "project", "eng": "engineer", "mgr": "manager", "appt": "appointment",
+               "pat": "patient", "doc": "doctor", "stat": "status", "sts": "status", "dur": "duration", "yr": "year", "mth": "month", "acc": "account", "acct": "account",
+               "veh": "vehicle", "loc": "location", "lvl": "level", "pct": "percent", "perc": "percent", "wt": "weight", "dob": "birth", "cntr": "country", "cty": "city"}
+YES, NO = set("yes true y 1 نعم اه صح t".split()), set("no false n 0 لا كلا f".split())
 MAX_VALUES = 3000  # distinct values kept per column
 MAX_LIST = 50
 NAME_WORDS = set("اسم name title عنوان".split())
@@ -45,8 +52,13 @@ PEOPLE = set("موظف عامل طالب تلميذ مريض عميل زبون �
 SHARE = set("نسبه percent percentage share".split())
 PAY = set("""دخلت دخلتنا يدفع تدفع ندفع يصرف نصرف صرف صرفنا صرفت صرفوا دفع دفعنا دفعت دفعوا انصرف اندفع كلف كلفنا كلفتنا قبض قبضنا حصلنا دخلنا
     spent spend pay paid collected earned""".split())
+SOLD = set("باع بعنا بعت باعوا انباع انباعت نبيع بنبيع مبيعات بيع sold sell sales".split())
 RECEIVED = set("وصلنا اجانا جمعنا لمينا وصلتنا اجتنا".split())  # money when nothing else in the question arrives
 COMPARE = set("بين قارن قارنلي مقارنه الفرق فرق مقابل compare versus vs difference between".split())
+UNITS = {"كيلو": "kg وزن weight كيلو كغم كغ", "كغم": "kg وزن weight كيلو كغم كغ", "طن": "طن ton tons", "لتر": "لتر liter litre", "ساعه": "ساعه ساعات hour hours",
+         "دقيقه": "دقيقه دقائق minute minutes min", "متر": "متر meter م2 sqm مساحه"}
+GENERIC = set("قيمه مبلغ مجموع كميه عدد value amount total quantity count sum number".split())  # "قيمة التبرع" is simply the donation
+OPPOSITES = {"مفتوح": "مغلق", "open": "مغلق", "مغلق": "مفتوح", "closed": "مفتوح", "موقوف": "نشط", "inactive": "نشط", "راسب": "ناجح", "غايب": "حضور", "فارغ": "مؤجر"}
 ORDINALS = {w: n for n, names in enumerate(("اول اولي first", "ثاني ثانيه second", "ثالث ثالثه third", "رابع رابعه fourth", "خامس خامسه fifth", "سادس سادسه sixth",
                                             "سابع سابعه seventh", "ثامن ثامنه eighth", "تاسع تاسعه ninth", "عاشر عاشره tenth"), 1) for w in names.split()}
 TIME_GROUPS = {"شهر": 7, "شهري": 7, "شهريا": 7, "شهور": 7, "month": 7, "monthly": 7, "سنه": 4, "سنوي": 4, "سنويا": 4, "year": 4,
@@ -56,6 +68,8 @@ FILLER = STOPWORDS | set(
     عند عنده عندها تسجل تسجلت انعمل اشتغل يعمل يشتغل موجود موجوده موجودين المسجلين مسجلين حاليا الكل جميع بشكل مقدار سجل سجلات
     عياده مدرسه شركه مستشفي مكتب معهد جامعه مصنع مطعم فندق نادي جمعيه clinic school company hospital office factory restaurant
     كيلو كغم كغ غرام متر قرش kilo kilos meter
+    اعطي اعطت اعطوا اعطينا درس درست قدمنا سوي سوت سووا
+    استقبل استقبلنا استلمنا سجلنا نفذ نفذنا رد ردت ردوا جاوب عالج تعامل باشر اجرينا
     اخذ اخذت اخذوا ياخذ قدم قدمت قدموا استلم سافر اشترك التحق انضم took take taken
     حدود هناك يوجد طلع كانوا يكون تكون بكون بتكون بيكون الذين اللاتي واحده وحده شخص اشخاص حدا تبع تبعت تاع حق منهم بلغ بلغت هلا
     اذا لما وقت شركتنا مؤسسه the a an is are was were do does did have has had we our us i my me in on at of for to from with and or
@@ -80,13 +94,14 @@ _LIMITS = [
 class _Column:
     def __init__(self, name: str):
         self.name = name
-        self.words = word_list(_spaced(name))
-        self.label = arabic_label(_spaced(name))
+        self.words = word_list(_full(name))
+        self.label = arabic_label(_full(name))
         self.core = [w for w in self.words if not forms(w) & PLAIN_WORDS] or self.words
         self.kind = "text"  # text, number, date, id
         self.distinct = 0
         self.values: List[Tuple[str, List[str]]] = []
         self.synonyms: Set[str] = set()
+        self.yes_no: Dict[str, str] = {}  # {"yes": stored text, "no": stored text} for a column that only says so
         self.blanks = 0  # rows where nothing is written
         self.borrowed = False  # came from a linked table, such as the city of the patient of an appointment
 
@@ -116,7 +131,7 @@ class _Table:
 
     def __init__(self, name: str, columns: List[_Column], rows: int):
         self.name, self.columns, self.rows = name, columns, rows
-        self.name_text = _spaced(name)
+        self.name_text = _full(name)
         self.title = arabic_label(self.name_text)
         texts = [c for c in columns if c.kind == "text"]
         unique = [c for c in texts if c.distinct >= rows * 0.95 and rows]
@@ -127,7 +142,7 @@ class _Table:
         self.row_is_label = self.label in unique
         self.id = next((c for c in columns if c.kind == "id" and c.distinct >= rows * 0.95), None)
         # What one row is called. "appointment status" holds states and "مصاريف المشاريع" holds expenses.
-        words = [w for w in word_list(_spaced(name)) if not w.isdigit()]
+        words = [w for w in word_list(self.name_text) if not w.isdigit()]
         head = words[:1] if words and is_arabic(words[0]) else words[-1:]
         self.nouns = {w: 1.0 if w in head else 0.6 for w in words}
         for c in [self.id] + ([self.label] if self.row_is_label and not self.label.borrowed else []):
@@ -186,11 +201,15 @@ class TableQueryEngine:
             self._tables = self._learn(words)
         return self._tables
 
-    def model_sql_problem(self, sql: str) -> str:
-        """A query of the model that filters a column by something that is not stored in it."""
+    def model_sql_problem(self, sql: str, prompt: str = "") -> str:
+        """A query of the model that filters by something that is not stored there, or that nobody asked for."""
         columns: Dict[str, List[_Column]] = {}
+        asked = word_list(prompt)
         for t in self.tables():
-            if t.name.lower() in sql.lower():
+            if re.search(rf"(?<!\w){re.escape(t.name.lower())}(?!\w)", sql.lower()):
+                dates = t.of("date")
+                if prompt and dates and self._take_periods(t, " ".join(asked))[1] and not any(d.name.lower() in sql.lower() for d in dates):
+                    return f"The question names a period of time: filter {dates[0].name} by it."
                 for c in t.columns:
                     columns.setdefault(c.name.lower(), []).append(c)
         name = r"(?:\[([^\]]+)\]|\"([^\"]+)\"|`([^`]+)`|(\w+))"
@@ -200,9 +219,21 @@ class TableQueryEngine:
                 continue
             for value in re.findall(r"'((?:[^']|'')*)'", values):
                 wanted = normalize_arabic(value.replace("%", " ").replace("_", " ")).strip()
+                if asked and wanted and not self._was_asked(asked, found, wanted):
+                    return f"The question never mentions {found[0].name} = '{value}'. Remove this condition."
                 if wanted and not any(wanted in normalize_arabic(v.replace("_", " ")) for c in found for v, _ in c.values):
                     return f"No stored {found[0].name} contains '{value}', so this filter means nothing. Use a column that really holds it, or another condition."
+        for *names, value in re.findall(name + r"\s*(?:>=|<=|<>|!=|=|>|<)\s*(\d+(?:\.\d+)?)(?![\w'])", sql) if asked else []:
+            found = columns.get(next(filter(None, names)).lower(), [])
+            if found and not any(c.match(w) >= 0.6 for c in found for w in asked) and f"{float(value):g}" not in {str(NUMBER_WORDS.get(w, w)) for w in asked}:
+                return f"The question never mentions {found[0].name}. Remove this condition."
         return ""
+
+    @staticmethod
+    def _was_asked(asked: List[str], columns: List[_Column], value: str) -> bool:
+        tokens = word_list(value)
+        return any(max(similarity(w, t), _same_name(w, t)) >= 0.6 for w in asked for t in tokens) or any(
+            max(similarity(w, t), 0) >= 0.6 for c in columns for v, words in c.values if normalize_arabic(v) == value for t in words for w in asked)
 
     def foreign_texts(self) -> List[str]:
         """Names and values that may need an Arabic word."""
@@ -211,7 +242,7 @@ class TableQueryEngine:
             out.append(t.name_text)
             for c in t.columns:
                 if not c.borrowed:
-                    out.append(_spaced(c.name))
+                    out.append(_full(c.name))
                     out += [v for v, _ in c.values] if c.distinct <= 30 and not c.is_name and c is not t.label else []
         return out
 
@@ -244,8 +275,12 @@ class TableQueryEngine:
                 if c.kind == "text" and c.distinct <= MAX_VALUES:
                     _, values, err = self.db.execute_query(f"SELECT DISTINCT {self.q(n)} AS v FROM {self.q(name)} WHERE {self.q(n)} IS NOT NULL")
                     c.values = [] if err else [(str(v["v"]), word_list(v["v"])) for v in values if 0 < len(str(v["v"]).strip()) <= 80]
+                said = {str(v).strip().lower(): str(v) for v in found}
+                if c.distinct <= 2 and len(said) <= 2 and all(v in YES | NO for v in said) and c.kind in ("text", "number"):
+                    c.yes_no = {"yes" if k in YES else "no": v for k, v in said.items()}
+                    c.kind, c.values = "text", []
                 c.borrowed = (name, n) in origin and re.sub(r"\W", "_", origin[name, n]) != name
-                c.synonyms = _translated(words, _spaced(n))
+                c.synonyms = _translated(words, _full(n))
                 shared = Counter(w for _, tokens in c.values for w in set(tokens) if len(w) > 2 and not w.isdigit())
                 c.synonyms |= {w for w, times in shared.items() if times >= 4 and times > len(c.values) * 0.6 and w not in NOT}  # "مشروع" in "مشروع الجسر"
                 stored = {v for v, _ in c.values}
@@ -291,7 +326,8 @@ class TableQueryEngine:
         words: List[str] = []
         for w in text.split():  # "غرفتين" is two of what a number column counts
             one = re.fullmatch(r"(.{2,})(?:تين|ين)", w)
-            two = one and next((b for b in (one[1] + "ه", one[1]) if any(c.match(b) >= 0.85 for c in table.of("number"))), "")
+            itself = any(normalize_arabic(x) == re.sub("^ال", "", w) for c in table.columns for x in c.words) or w.startswith("ال")
+            two = one and not itself and next((b for b in (one[1] + "ه", one[1]) if any(c.match(b) >= 0.85 for c in table.of("number"))), "")
             words += ["2", two] if two and not table.row_noun(w) >= 0.85 else [w]
         q = _Question(words)
         q.periods, q.date, q.marks = periods, date_col, marks
@@ -389,7 +425,8 @@ class TableQueryEngine:
         values = list(dict.fromkeys(v for _, v, d in found if d == (negated == 1)))
         if not values or len(values) > 60 or (len(span) == 1 and max((similarity(span[0], s) for s in c.synonyms), default=0) >= 0.95):
             return None
-        if len(span) == 1 and not (named and top >= 0.85) and max([x.match(span[0]) for x in table.columns] + [table.row_noun(span[0])]) >= top:
+        partial = all(len([t for t in tokens if t not in NOT]) > 1 for v, tokens in c.values if v in values)  # one word of "قيد التوصيل"
+        if len(span) == 1 and not (named and top >= 0.85) and max([x.match(span[0]) for x in table.columns] + [table.row_noun(span[0])]) >= top - 0.15 * partial:
             return None  # the word is the name of a column or of the rows, not a value
         return values, negated, top + 0.3 * named
 
@@ -397,18 +434,45 @@ class TableQueryEngine:
     def _read_columns(table: _Table, q: _Question) -> bool:
         words, n = q.words, len(q.words)
         action = SUM | AVG | COUNT | HIGH | LOW | GROUP | NOT
+        for c in (c for c in table.columns if c.yes_no):  # "كم مكالمة ما انحلت؟" over a column that says Yes or No
+            i = next((i for i, w in enumerate(words) if q.is_free(i) and c.match(w) >= 0.75 and table.row_noun(w) < 0.85), None)
+            other = i is None
+            if other:  # "لسا مفتوحة" over "is closed"
+                i = next((i for i, w in enumerate(words) if q.is_free(i) and any(is_any(w, {k}) and c.match(v) >= 0.75 for k, v in OPPOSITES.items())), None)
+            if i is None or any(forms(w) & GROUP for w in words[max(0, i - 1):i]):
+                continue
+            denied = i > 0 and q.is_free(i - 1) and bool(forms(words[i - 1]) & NOT)
+            q.role[i] = ("value", c)
+            q.score += 2
+            if denied:
+                q.role[i - 1] = ("part", c)
+            q.filters[c.name] = [c.yes_no.get("no" if denied != other else "yes", "-")]
         for i, w in enumerate(words):
             if not q.is_free(i) or w.isdigit() or (forms(w) & action and not w.startswith(("ال", "بال", "لل"))):
                 continue
             if w in PAY and not (i and q.role[i - 1] and q.role[i - 1][0] == "column"):
                 continue
             best, best_key = None, (0.0, False, 0)
+            amount = any(c.kind == "number" and c.match(w) >= 0.75 for c in table.columns)
+            its = amount and w.endswith(("ه", "ها")) and any(forms(x) & (HIGH | LOW) for x in words) and not any(
+                normalize_arabic(x) == w for c in table.columns for x in c.core)  # "أي خط إنتاجه أعلى"
             for c in table.columns:
                 s = c.match(w)
                 if s < 0.6:
                     continue
                 beside = sum(1 for j in (i - 1, i + 1) if 0 <= j < n and (
                     q.role[j] == ("column", c) or (q.role[j] is None and max((similarity(words[j], x) for x in c.words), default=0) >= 0.85)))
+                if its and c.kind != "number":
+                    continue
+                if c.kind == "number" and len(c.core) > 1:  # "رسوم الدورة" is meant only when the fees are mentioned
+                    head = c.core[0] if is_arabic(c.core[0]) else c.core[-1]
+                    if not is_any(head, GENERIC) and s < 1.0 + (head != c.core[0]) and similarity(w, head) < 0.6 and not any(similarity(x, head) >= 0.6 for x in words) and any(
+                            o.kind == "text" and len(o.core) == 1 and o.match(w) >= s for o in table.columns):
+                        s -= 0.3
+                if amount and c.kind != "number" and c is not table.label and s <= 1 and not (
+                        any(is_any(x, DATE_WORDS) for x in words) if c.kind == "date" else beside or c.core == [c.core[0]]) and not any(
+                        c.match(x) >= 0.6 and max((similarity(x, y) for y in c.core), default=0) >= 0.85 for j, x in enumerate(words) if j != i):
+                    s -= 0.4  # "الإنتاج" is the quantity made before it is the line or the date of making it
                 key = (round(s, 2) + 0.2 * beside, c.kind == "number", -len(c.core))
                 if key > best_key:
                     best, best_key = c, key
@@ -454,8 +518,16 @@ class TableQueryEngine:
             if not q.is_free(i):
                 continue
             f, act = forms(w), ""
+            if f & SOLD and not has_money:
+                return False  # goods made or moved, but nothing about selling them
             if f & SHARE:
                 act = "share"
+            elif f & set(UNITS) and i and forms(q.words[i - 1]) & COUNT and (unit := next((c for c in table.of("number") if any(
+                    forms(x) & set(UNITS[next(u for u in f if u in UNITS)].split()) for x in c.words)), None)):
+                q.role[i] = ("column", unit)  # "كم كيلو قطفنا؟"
+                q.role[i - 1] = ("do", "sum")
+                q.did.add("sum")
+                q.did.discard("count")
             elif f & SUM:
                 act = "sum"
             elif f & AVG:
@@ -476,6 +548,8 @@ class TableQueryEngine:
                 q.role[i] = ("time", next(TIME_GROUPS[x] for x in sorted(f, key=len, reverse=True) if x in TIME_GROUPS))
             elif f & PAY and has_money:
                 act = "pay"
+            elif f & PAY and any(c.kind == "number" for _, c in q.kinds("column")):
+                q.role[i] = ("filler", None)  # "كم ساعة صرفت سارة؟"
             elif w in RECEIVED and has_money and not q.kinds("row"):
                 act = "pay"
             elif w == "واحد" and any(forms(x) & HIGH | forms(x) & LOW for x in q.words[max(0, i - 1):i]):
@@ -609,6 +683,8 @@ class TableQueryEngine:
                 found.append(what)
             elif kind == "row" and table.row_is_label:
                 found.append(table.label)
+            elif not forms(q.words[i]) & {"كل", "اي"}:
+                return None
         times = q.kinds("time")
         if not found and times:
             if len(q.periods) == 2:
@@ -634,6 +710,12 @@ class TableQueryEngine:
     def _ranked(table, q, spec, measure, agg, groups, others, rows_named) -> Optional[Dict[str, Any]]:
         """"أكثر قسم رواتب"، "أعلى راتب"، "أي مدينة فيها أكثر موظفين"."""
         down, at = q.rank
+        if forms(q.words[at]) & {"اكبر", "اصغر", "largest", "biggest", "smallest"} and measure is None and not groups:
+            size = next((c for c in table.of("number") if c.has({"مساحه", "حجم", "size", "مبلغ"})), None)
+            itself = others == [table.label] and table.row_is_label
+            if size is None or not (rows_named or itself) or (others and not itself):
+                return None if not others or itself else {**spec, "groups": [others[0].name], "agg": "COUNT", "order": "value", "down": down, "top_n": spec["top_n"] or 1, "show": []}
+            return {**spec, "score": spec["score"] + 1, "kind": "rows", "order": size.name, "down": down, "top_n": spec["top_n"] or 1, "measure": ""}
         target = next((r for r in q.role[at + 1:] if r and r[0] in ("column", "row")), None)
         about = target[1] if target and target[0] == "column" else None
         spec = {**spec, "order": "value", "down": down}
@@ -641,10 +723,18 @@ class TableQueryEngine:
         if groups:
             if about is not None and about.kind == "number" and not agg:
                 asks_which = any(forms(w) & {"اي", "مين", "which"} for w in q.words)
+                if not about.rate and not about.has({"راتب", "ايجار"}) and (asks_which or forms(q.words[at]) & {"اكثر", "اقل", "most", "least"}):
+                    return {**spec, "agg": "SUM", "top_n": one}  # "أي حقل جاب أكثر إيراد" is about all of it together
                 return {**spec, "agg": "MAX" if down else "MIN", "top_n": one if asks_which else 0}
             return {**spec, "agg": spec["agg"] or "COUNT", "top_n": one}
+        doer = next((c for j, c in q.kinds("column") if j < at and c.kind == "text" and c is not about), None)
+        if about is not None and about.kind == "text" and doer is not None and measure is None:
+            return {**spec, "groups": [doer.name], "agg": "COUNT", "top_n": one, "show": []}  # "مين المدرب اللي أعطى أكثر دورات؟"
         if about is not None and (about.kind == "text" or (about.kind == "id" and about is not table.id)) and not (about is table.label and table.row_is_label):
             return {**spec, "groups": [about.name], "agg": spec["agg"] or "COUNT", "top_n": one, "show": []}
+        who = next((c for c in others if c.kind == "text"), None)
+        if measure is not None and not agg and who is not None and about is measure and not (who is table.label and table.row_is_label) and not measure.has({"راتب", "ايجار"}):
+            return {**spec, "groups": [who.name], "agg": "AVG" if measure.rate else "SUM", "top_n": one, "show": []}  # "مين المشرف اللي عنده أقل تالف"
         if measure is not None and not agg and not measure.rate and forms(q.words[at]) & {"اكثر", "اقل", "most", "least"} and any(
                 forms(w) & {"مين", "who"} for w in q.words) and table.label is not None and not table.row_is_label:
             return {**spec, "groups": [table.label.name], "agg": "SUM", "top_n": one, "show": []}  # all they gave, not one gift
@@ -712,8 +802,11 @@ class TableQueryEngine:
         if len(spec["periods"]) > 2 or (len(spec["periods"]) == 2 and (spec["groups"] or spec["kind"] != "number")):
             return None
         build = {"rows": self._rows_sql, "share": self._share_sql}.get(spec["kind"], self._number_sql)
-        sql, columns, main = build(table, spec, col)
+        first = spec["groups"] and spec["top_n"] == 1
+        sql, columns, main = build(table, {**spec, "top_n": 10} if first else spec, col)
         _, rows, err = self.db.execute_query(sql)
+        if first:
+            rows = [r for r in rows if r[main] == rows[0][main]]  # more than one when they share the first place
         if err:
             print(f"[StoreAI] table query note: {err}")
             return None
@@ -799,6 +892,8 @@ class TableQueryEngine:
             if key.startswith("?"):
                 parts.append(f"{col[key[1:]].label}: {'مسجل' if values[0] else 'غير مسجل لسا'}")
                 continue
+            said = {v: "نعم" if k == "yes" else "لا" for k, v in col[key.lstrip("!")].yes_no.items()}
+            values = [said.get(v, v) for v in values]
             shown = "، ".join(values[:4]) + (f" و{len(values) - 4} غيرها" if len(values) > 4 else "")
             parts.append(f"{col[key.lstrip('!')].label}: {'ما عدا ' if key.startswith('!') else ''}{shown}")
         words = {">": "أكثر من ", "<": "أقل من ", ">=": "على الأقل ", "<=": "على الأكثر ", "=": ""}
@@ -831,6 +926,8 @@ class TableQueryEngine:
             a, b = (float(r[main] or 0) for r in rows)
             change = f"، يعني {'زاد' if b > a else 'نقص'} {abs(b - a) * 100 / a:.1f}%" if a and a != b else ""
             return f"{label}: {rows[0][name]} {show(rows[0])}، و{rows[1][name]} {show(rows[1])}{change}."
+        if spec["groups"] and spec["top_n"] == 1 and len(rows) > 1:
+            return f"{' و'.join(str(r[name]) for r in rows[:5])} متساويين: {label} {show(rows[0])} لكل واحد{where}."
         if spec["kind"] == "rows" or spec["top_n"] == 1 or len(rows) == 1:
             return f"{rows[0][name]}: {label} {show(rows[0])}{where}."
         ranked = sorted((r for r in rows if r[main] is not None), key=lambda r: float(r[main]))
@@ -914,7 +1011,13 @@ def _translated(words: Dict[str, List[str]], text: str) -> Set[str]:
 
 
 def _spaced(name: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).replace("_", " ")).strip()
+    """"DlvDrvName" as "Dlv Drv Name"."""
+    return re.sub(r"\s+", " ", re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name).replace("_", " ")).strip()
+
+
+def _full(name: str) -> str:
+    """The name with its shortened words written out: "Dlv Amt" is "delivery amount"."""
+    return " ".join(SHORT_NAMES.get(w.lower(), w) for w in _spaced(name).split())
 
 
 def _same_name(asked: str, stored: str) -> float:
@@ -922,14 +1025,37 @@ def _same_name(asked: str, stored: str) -> float:
     a, b = normalize_arabic(asked), normalize_arabic(stored)
     if a == b:
         return 1.0
+    if is_arabic(a) != is_arabic(b):
+        return _sounds_like(*((a, b) if is_arabic(a) else (b, a)))
     return 0.95 if a.endswith(b) and a[: -len(b)] in PREFIXES and len(b) > 2 else 0.95 if b == f"ال{a}" else 0.0
+
+
+_SOUNDS = [("sh", "ش"), ("kh", "خ"), ("gh", "غ"), ("th", "ث"), ("dh", "ذ"), ("ch", "ش"), ("ph", "ف"), ("ck", "ك")]
+_LETTERS = {"b": "ب", "p": "ب", "t": "ت", "j": "ج", "g": "ج", "h": "ه", "d": "د", "r": "ر", "z": "ز", "s": "س", "f": "ف", "v": "ف", "q": "ق", "k": "ك", "c": "ك", "l": "ل", "m": "م", "n": "ن", "x": "كس"}
+_NEAR = str.maketrans("حطصضظذقغثة", "هتسدزدكجته")
+
+
+@lru_cache(maxsize=50_000)
+def _sounds_like(arabic: str, latin: str) -> float:
+    """"ليث" and "Laith": the same consonants in the same order, and the same opening."""
+    for pair, letter in _SOUNDS:
+        latin = latin.replace(pair, letter)
+    opening = "ا" if latin[:1] in "aeiou" else "ي" if latin[:1] == "y" else "و" if latin[:1] == "w" else ""
+    b = re.sub(r"(.)\1+", r"\1", "".join(_LETTERS.get(ch, ch) for ch in latin if ch not in "aeiouwy'-")).translate(_NEAR)
+    best = 0.0
+    for f in [arabic] + [arabic[len(p):] for p in PREFIXES if arabic.startswith(p) and len(arabic) - len(p) >= 3]:
+        a = re.sub(r"(.)\1+", r"\1", re.sub("[اويءئؤعىآأإ]", "", f)).translate(_NEAR)
+        a, c = (x[:-1] if x.endswith("ه") and len(x) > 2 else x for x in (a, b))  # ساره، Sarah
+        if len(a) >= 2 and a == c and opening == ("ا" if f[0] in "اعأإآ" else f[0] if f[0] in "يو" else ""):
+            best = max(best, 0.9 if len(a) > 2 else 0.8)
+    return best
 
 
 def _phrase(asked: List[str], stored: List[str], small: bool) -> float:
     """The asked words, in order, found side by side in the stored value. Long lists need the same word, not a similar one."""
     best = 0.0
     for at in range(len(stored) - len(asked) + 1):
-        marks = [similarity(a, s) if small else _same_name(a, s) for a, s in zip(asked, stored[at:])]
+        marks = [max(similarity(a, s), _same_name(a, s) if is_arabic(a) != is_arabic(s) else 0) if small else _same_name(a, s) for a, s in zip(asked, stored[at:])]
         if min(marks) >= 0.75:
             best = max(best, sum(marks) / len(marks))
     return best

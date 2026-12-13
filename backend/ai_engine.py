@@ -202,10 +202,15 @@ class StoreAIEngine:
                 isinstance(v, (int, float, Decimal)) for row in r for v in row.values()))
 
         def problem_of(q) -> str:
-            return self.metrics.model_sql_problem(q, prompt, asked) or self.any_table.model_sql_problem(q)
+            return self.metrics.model_sql_problem(q, prompt, asked) or self.any_table.model_sql_problem(q, prompt)
+
+        def unnamed(r) -> bool:  # several numbers and nothing that says what each one is, or a share between 0 and 1
+            values = [v for row in r for v in row.values()]
+            numbers = all(isinstance(v, (int, float, Decimal)) for v in values)
+            return numbers and (len(r) > 1 or (len(values) == 1 and "نسب" in prompt and 0 < values[0] < 1))
 
         def unusable(r, q) -> bool:
-            return SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(problem_of(q))
+            return unnamed(r) or SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(problem_of(q))
 
         if error or unusable(rows, sql):
             problem = problem_of(sql)
@@ -213,6 +218,8 @@ class StoreAIEngine:
                 feedback = error
             elif problem:
                 feedback = problem
+            elif unnamed(rows):
+                feedback = "Select the name of each group next to its number. A percentage must be between 0 and 100."
             elif rows and not_one_number(rows):
                 feedback = "The question asks for ONE number. Return exactly one row with one aggregate (COUNT, SUM or AVG) and no GROUP BY."
             else:
@@ -225,7 +232,7 @@ class StoreAIEngine:
                 r_cols, r_rows, r_err = self.db.execute_query(retry_sql)
                 if not r_err and (error or not unusable(r_rows, retry_sql)):
                     sql, columns, rows, error = retry_sql, r_cols, r_rows, r_err
-        if error or not_one_number(rows) or problem_of(sql) or not any(v is not None for row in rows for v in row.values()):
+        if error or not_one_number(rows) or unnamed(rows) or problem_of(sql) or not any(v is not None for row in rows for v in row.values()):
             return sql, [], [], True
         return sql, columns, rows, True
 
