@@ -1,7 +1,7 @@
-; Script generated for Store AI Manager (مساعد المدير الذكي)
+﻿; Script generated for Store AI Manager (مساعد المدير الذكي)
 ; 100% Offline Standalone Installer
 #define MyAppName "مساعد المدير الذكي (Store AI)"
-#define MyAppVersion "3.6"
+#define MyAppVersion "3.7"
 #define MyAppPublisher "Store AI Technologies"
 #define MyAppExeName "StoreAI.exe"
 
@@ -36,10 +36,15 @@ Source: "dist\StoreAI\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 ; Offline AI Model (Qwen 3 4B GGUF)
 Source: "models\qwen3-4b.gguf"; DestDir: "{app}\models"; Flags: ignoreversion uninsneveruninstall
 
+[InstallDelete]
+; Files of an older version of the app itself. The user's data is in %LOCALAPPDATA%\StoreAI and is not touched
+Type: filesandordirs; Name: "{app}\_internal"
+Type: files; Name: "{app}\models\qwen2.5-3b.gguf"
+
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\web_ui\assets\app_icon.ico"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\_internal\web_ui\assets\app_icon.ico"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\web_ui\assets\app_icon.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\_internal\web_ui\assets\app_icon.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

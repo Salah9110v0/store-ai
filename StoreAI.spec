@@ -6,10 +6,13 @@ from PyInstaller.utils.hooks import collect_dynamic_libs
 block_cipher = None
 app_dir = os.path.dirname(os.path.abspath(SPEC))
 llama_binaries = collect_dynamic_libs("llama_cpp")
+# The AI engine does not load at all where vulkan-1.dll is missing (a PC without a graphics driver). With it, it runs on the processor.
+vulkan_loader = os.path.join(os.environ["SystemRoot"], "System32", "vulkan-1.dll")
+if os.path.exists(vulkan_loader):
+    llama_binaries.append((vulkan_loader, os.path.join("llama_cpp", "lib")))
 
 added_files = [
     (os.path.join(app_dir, "web_ui"), "web_ui"),
-    (os.path.join(app_dir, "config.json"), "."),
     (os.path.join(app_dir, "data", "demo_store.xlsx"), "data"),
 ]
 
@@ -45,6 +48,9 @@ hidden_imports = [
     "backend.ai.metric_query",
     "backend.ai.table_query",
     "backend.ai.translations",
+    "backend.ai.english",
+    "backend.ai.english_labels",
+    "backend.ui_language",
     "backend.database_mapper",
     "backend.table_importer",
     "backend.lexicon",
