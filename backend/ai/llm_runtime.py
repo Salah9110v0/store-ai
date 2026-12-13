@@ -215,6 +215,19 @@ class LLMRuntime:
                 message["content"] = re.sub(r"<think>.*?(?:</think>|$)", "", message.get("content") or "", flags=re.DOTALL).strip()
         return res
 
+    def ask(self, messages, size: int, schema: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        """The text the model answers with, in the shape of a JSON schema when one is given. None without a model."""
+        llama = self.get_llama()
+        if not llama:
+            return None
+        extra = {"response_format": {"type": "json_object", "schema": schema}} if schema else {}
+        try:
+            result = self.safe_chat_completion(llama, messages=messages, max_tokens=size, temperature=0, **extra)
+            return result["choices"][0]["message"]["content"]
+        except Exception as e:
+            _safe_log(f"[StoreAI] model note: {type(e).__name__}: {e}")
+            return None
+
     def is_ollama_available(self) -> bool:
         """Check whether local Ollama API is reachable (15s cache)."""
         now = time.time()

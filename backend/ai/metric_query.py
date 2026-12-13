@@ -1036,7 +1036,7 @@ class MetricQueryEngine:
         take(rf"{pre}(?:شهر )?({names}){year}", lambda m: month(MONTH_NAMES[m[1]], int(m[2]) if m[2] else None))
         take(rf"{pre}(?:ال)?(?:سنه|عام) (20\d\d)", lambda m: _Period(date(int(m[1]), 1, 1), date(int(m[1]) + 1, 1, 1), f"سنة {m[1]}"))
         take(r"(20\d\d)", lambda m: _Period(date(int(m[1]), 1, 1), date(int(m[1]) + 1, 1, 1), f"سنة {m[1]}")
-             if ref.year - 10 < int(m[1]) <= ref.year and not found else None)
+             if ref.year - 10 < int(m[1]) <= ref.year and (not found or len(found) == 1 and found[0][1]["label"].startswith("سنة") and found[0][1]["label"] != f"سنة {m[1]}") else None)
         if found:
             # "شهر 5 و 6": a bare number right after a month is another month
             take(r"(?:و|مع|ل) ?(\d{1,2})", lambda m: month(int(m[1])) if any(len(p["key"]) == 7 for _, p in found) else None)
@@ -2295,12 +2295,13 @@ class MetricQueryEngine:
             direction = "انخفضت" if new < old else "ارتفعت"
             return (f"{direction} المبيعات {change}: من {fmt(old, 'money')} خلال {prev.text} إلى {fmt(new, 'money')} خلال {cur.text}. "
                     f"أكبر تأثير من {worst[cols[0][0]]} بفرق {fmt(worst['الفرق'], 'money')}. "
-                    "هذه مقارنة أرقام تبيّن أين حصل التغيّر، أما السبب فيحتاج مراجعتك.")
+                    f"{self._starts_late(prev)}هذه مقارنة أرقام تبيّن أين حصل التغيّر، أما السبب فيحتاج مراجعتك.")
         partial = ""
         if self._max_date and any(p["end"] > self._max_date + timedelta(days=1) for p in spec["periods"]):
             partial = f" انتبه: الفترة الأخيرة غير مكتملة، فالبيانات تنتهي في {self._max_date}."
         main_alias, main_label, main_kind = next(c for c in cols if c[0] == plan["main"])
         if len(spec["periods"]) == 2:
+            partial = f" {self._starts_late(spec['periods'][0])}".rstrip() + partial
             a, b = (r[main_alias] or 0 for r in rows)
             diff = f" بفرق {fmt(round(b - a, 2), main_kind)}" + (f" ({(b - a) / a * 100:+,.1f}%)" if a else "")
             p1, p2 = spec["periods"]
@@ -2327,6 +2328,11 @@ class MetricQueryEngine:
         if len(ordered) > 1:
             text += f" يليه {person(ordered[1])} ({fmt(ordered[1][main_alias], main_kind)})."
         return text + note
+
+    def _starts_late(self, period: _Period) -> str:
+        """A year whose first months were never recorded makes the next one look like a huge rise."""
+        late = self._min_date and period["start"] < self._min_date < period["end"]
+        return f"انتبه: بيانات الفترة الأقدم بتبلش من {self._min_date}، فهي مش كاملة. " if late else ""
 
     def _nth_summary(self, spec, plan, rows, where, fmt) -> str:
         """"ثاني أكثر فرع": the rows stop at the place asked for, so the answer is the last one."""

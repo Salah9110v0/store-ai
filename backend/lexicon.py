@@ -401,7 +401,9 @@ def arabic_label(text: str) -> str:
         word = arabic[1 if plural else 0]
         word = re.sub(r"^ا(?=\w\wا\w$)", "أ", word) if plural else word  # أقسام، أطباء
         out.append(_SPELLING.get(word) if word in _SPELLING and len(words) == 1 or word in ("مرضي", "انثي", "شكوي") else re.sub(r"ه$", "ة", word))
-    return " ".join(w for w in reversed(out) if w)
+    said = [w for w in reversed(out) if w]
+    said = ["اسم" if w == "الاسم" and len(said) > 1 else w for w in said]  # "agent name"
+    return " ".join(w for i, w in enumerate(said) if i == 0 or w != said[i - 1])  # "room room type"
 
 
 _MEANING: Dict[str, Set[int]] = {}

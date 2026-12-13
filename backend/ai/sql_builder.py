@@ -1,4 +1,5 @@
 import re
+from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.data_connector import escape_sql_literal
@@ -529,3 +530,16 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
             f"JOIN branches b ON i.branch_id = b.branch_id WHERE 1=1 {where_branch} GROUP BY p.product_id, p.product_name, c.category_name, p.selling_price ORDER BY total_stock DESC LIMIT 500",
             "full_inventory",
         )
+
+
+def no_number(rows: List[Dict[str, Any]], words: str) -> bool:
+    """Names only, for a question about amounts."""
+    return bool(rows) and bool(re.search(r"(?<!\w)(?:كم|عدد|مجموع|متوسط|ايراد|ايرادات|نسبه)(?!\w)", words)) and not any(
+        isinstance(v, (int, float, Decimal)) for row in rows for v in row.values())
+
+
+def unnamed(rows: List[Dict[str, Any]], prompt: str) -> bool:
+    """Several numbers and nothing that says what each one is, or a share between 0 and 1."""
+    values = [v for row in rows for v in row.values()]
+    numbers = all(isinstance(v, (int, float, Decimal)) for v in values)
+    return numbers and (len(rows) > 1 or (len(values) == 1 and "نسب" in prompt and 0 < values[0] < 1))

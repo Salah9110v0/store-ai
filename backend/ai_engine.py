@@ -15,10 +15,11 @@ from backend.ai.advisor import GREETING_REPLY, build_advice, build_item_report, 
 from backend.ai.metric_query import MetricQueryEngine, asks_for_one_number
 from backend.ai.table_query import TableQueryEngine
 from backend.ai.english import is_english, question_to_arabic, report_to_english
+from backend.ai.analyst import Analyst, is_open
 from backend.ai.translations import Translations
 from backend.lexicon import word_list
 from backend.ai.schema_profiler import SchemaProfiler
-from backend.ai.sql_builder import SQLBuilder
+from backend.ai.sql_builder import SQLBuilder, no_number, unnamed
 from backend.ai.chart_advisor import ChartAdvisor
 from backend.ai.report_formatter import ReportFormatter
 
@@ -72,6 +73,7 @@ class StoreAIEngine:
             metrics=self.metrics,
         )
         self.formatter = ReportFormatter(currency_fn=lambda: self.detect_currency_symbol(), examples_fn=self.example_questions, is_shop_fn=lambda: not self.any_table.covers_everything())
+        self.analyst = Analyst(self.runtime.ask, self.metrics, self.any_table)
 
     def example_questions(self) -> List[str]:
         return self.metrics.example_questions() or self.any_table.example_questions()
@@ -216,17 +218,8 @@ class StoreAIEngine:
                 return "The question is about money: use SUM of the amount, not COUNT."
             return self.metrics.model_sql_problem(q, prompt, asked) or self.any_table.model_sql_problem(q, prompt)
 
-        def no_number(r) -> bool:  # names only, for a question about amounts
-            return bool(r) and bool(re.search(r"(?<!\w)(?:كم|عدد|مجموع|متوسط|ايراد|ايرادات|نسبه)(?!\w)", words)) and not any(
-                isinstance(v, (int, float, Decimal)) for row in r for v in row.values())
-
-        def unnamed(r) -> bool:  # several numbers and nothing that says what each one is, or a share between 0 and 1
-            values = [v for row in r for v in row.values()]
-            numbers = all(isinstance(v, (int, float, Decimal)) for v in values)
-            return numbers and (len(r) > 1 or (len(values) == 1 and "نسب" in prompt and 0 < values[0] < 1))
-
         def unusable(r, q) -> bool:
-            return unnamed(r) or no_number(r) or SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(problem_of(q))
+            return unnamed(r, prompt) or no_number(r, words) or SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(problem_of(q))
 
         if error or unusable(rows, sql):
             problem = problem_of(sql)
@@ -234,7 +227,7 @@ class StoreAIEngine:
                 feedback = error
             elif problem:
                 feedback = problem
-            elif unnamed(rows):
+            elif unnamed(rows, prompt):
                 feedback = "Select the name of each group next to its number. A percentage must be between 0 and 100."
             elif rows and not_one_number(rows):
                 feedback = "The question asks for ONE number. Return exactly one row with one aggregate (COUNT, SUM or AVG) and no GROUP BY."
@@ -248,7 +241,7 @@ class StoreAIEngine:
                 r_cols, r_rows, r_err = self.db.execute_query(retry_sql)
                 if not r_err and (error or not unusable(r_rows, retry_sql)):
                     sql, columns, rows, error = retry_sql, r_cols, r_rows, r_err
-        if error or not_one_number(rows) or unnamed(rows) or no_number(rows) or problem_of(sql) or not any(v is not None for row in rows for v in row.values()):
+        if error or not_one_number(rows) or unnamed(rows, prompt) or no_number(rows, words) or problem_of(sql) or not any(v is not None for row in rows for v in row.values()):
             return sql, [], [], True
         return sql, columns, rows, True
 
@@ -298,17 +291,26 @@ class StoreAIEngine:
         tables = bool(spec.get("table")) or self.any_table.covers_everything()
         return report_to_english(report, self.any_table.original_names() if tables else {}, stored)
 
+    def _ask_analyst(self, user_prompt: str, exact: bool = True) -> Optional[Dict[str, Any]]:
+        """The model decides what to calculate for a free question; the engines calculate it."""
+        found = self.analyst.answer(user_prompt, (self.conversation_history or [{"user": ""}])[-1]["user"], self.detect_currency_symbol())
+        self.last_metric_spec = found["spec"] if found else self.last_metric_spec
+        return self.formatter.format_analyst_report(user_prompt, found["facts"], found["sql"], exact) if found else None
+
     def _answer_unknown(self, user_prompt: str, resolved_prompt: str) -> Dict[str, Any]:
         """Questions outside the metric vocabulary."""
         if is_english(user_prompt) and not self.any_table.covers_everything() and "كشف النواقص" in question_to_arabic(user_prompt):
             resolved_prompt = "كشف النواقص"
         intent = self.analyze_arabic_intent(resolved_prompt)
         note = GREETING_REPLY if is_greeting(user_prompt) else self.metrics.missing_data_note(user_prompt)
-        if note:
+        open_question = is_open(user_prompt)
+        if note and not (open_question and self.any_table.covers_everything() and "المستقبل" not in note):  # "الموظفين" may be the agents of a call center
             return self.formatter.format_no_answer(user_prompt, note=note)
         sql, scenario, columns, rows, source = "", "custom_dynamic", [], [], "rules"
         fixed_report = not self.any_table.covers_everything() and (any(intent[k] for k in ("is_low_stock", "is_category_price", "is_full_inv")) or (
             SQLBuilder.wants_inventory(resolved_prompt) and not asks_for_one_number(resolved_prompt)))
+        if open_question and not fixed_report and (report := self._ask_analyst(user_prompt)):
+            return report
         if not fixed_report and self.metrics.is_off_topic(resolved_prompt):
             return self.formatter.format_no_answer(user_prompt, note="ما فهمت شو المطلوب من بيانات المحل، فما رح أخمّن.")
         if fixed_report:
@@ -321,7 +323,11 @@ class StoreAIEngine:
             # No model on this machine: the nearest fixed report is still useful
             sql, scenario, columns, rows = self._run_rules(resolved_prompt)
             source = "rules"
+        if not rows and model_ran and not open_question and (report := self._ask_analyst(user_prompt, exact=False)):
+            return report
         if not rows:
+            if note:
+                return self.formatter.format_no_answer(user_prompt, note=note)
             unknown = self.metrics.unknown_words(user_prompt)
             if unknown and model_ran:
                 return self.formatter.format_no_answer(user_prompt, note=f"ما قدرت أربط \"{' '.join(unknown[:3])}\" بأي معلومة في بياناتك، فما رح أخمّن.")

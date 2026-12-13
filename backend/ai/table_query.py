@@ -194,6 +194,11 @@ def self_total(table: _Table) -> Optional[_Column]:
     return next((c for c in table.of("number") if c.money and all(is_any(w, GENERIC) or forms(w) & PLAIN_WORDS for w in c.words)), None)
 
 
+def plain_measure(label: str) -> str:
+    """"مبلغ مجموع" is "مبلغ" once the word before it already says a total."""
+    return re.sub(r"^(?:ال)?(?:مجموع|اجمالي|إجمالي) (?=\S)|(?<=\S) (?:ال)?(?:مجموع|اجمالي|إجمالي)$", "", label)
+
+
 class TableQueryEngine:
     def __init__(self, db: Any, skip_fn=None, dictionary_fn=None):
         self.db = db
@@ -898,7 +903,7 @@ class TableQueryEngine:
         if spec["measure"]:
             measure = col[spec["measure"]]
             value, kind = f"{spec['agg']}({self.q(measure.name)})", "money" if measure.money else "count"
-            label = {"SUM": "مجموع", "AVG": "متوسط", "MAX": "أعلى", "MIN": "أقل"}[spec["agg"]] + f" {measure.label}"
+            label = {"SUM": "مجموع", "AVG": "متوسط", "MAX": "أعلى", "MIN": "أقل"}[spec["agg"]] + f" {plain_measure(measure.label)}"
         elif spec["distinct"]:
             value, kind, label = f"COUNT(DISTINCT {self.q(spec['distinct'])})", "count", f"{col[spec['distinct']].label}: العدد بدون تكرار"
         else:
@@ -990,7 +995,7 @@ class TableQueryEngine:
             cards = [count(table)]
             for c in sorted((c for c in table.of("number") if c.money or not any(forms(w) & {"عدد", "count", "number"} for w in c.words)), key=lambda c: (not c.money, c.rate))[:2]:
                 agg, word = ("AVG", "متوسط") if c.rate else ("SUM", "مجموع")
-                cards.append({"title": f"{word} {c.label}", "sql": f"SELECT ROUND({agg}({self.q(c.name)}), 2) FROM {self.q(table.name)}",
+                cards.append({"title": f"{word} {plain_measure(c.label)}", "sql": f"SELECT ROUND({agg}({self.q(c.name)}), 2) FROM {self.q(table.name)}",
                               "unit": currency if c.money else "", "icon": "icon-revenue" if c.money else "icon-chart"})
             cards += [count(t) for t in others[:4 - len(cards)]]
             for c in sorted((c for c in table.of("text") if 2 <= c.distinct <= 60), key=lambda c: c.distinct):
@@ -1008,7 +1013,7 @@ class TableQueryEngine:
             return None
         amount = next(iter(sorted((c for c in table.of("number") if not hidden(c.name) and (c.money or not any(forms(w) & {"عدد", "count", "number"} for w in c.words))), key=lambda c: (not c.money, c.rate))), None)
         word = "" if amount is None else "متوسط" if amount.rate else "مجموع"
-        measure = f"{word} {amount.label}" if amount else f"عدد {table.title}"
+        measure = f"{word} {plain_measure(amount.label)}" if amount else f"عدد {table.title}"
         value = f"ROUND({'AVG' if amount.rate else 'SUM'}({self.q(amount.name)}), 2)" if amount else "COUNT(*)"
 
         def chart(expr: str, title: str, order: str, limit: int) -> Dict[str, Any]:
@@ -1041,9 +1046,9 @@ class TableQueryEngine:
         out = [f"عدد {table.title} حسب {g.label}" for g in groups[:2]]
         if numbers:
             word = "متوسط" if numbers[0].rate else "مجموع"
-            out[:0] = [f"{word} {numbers[0].label}"]
-            out += [f"{word} {numbers[0].label} حسب {g.label}" for g in groups[:2]] + [f"أعلى {re.sub('^ال', '', numbers[0].label)}"]
-            out += [f"{word} {numbers[0].label} حسب الشهر"] if table.of("date") else []
+            out[:0] = [f"{word} {plain_measure(numbers[0].label)}"]
+            out += [f"{word} {plain_measure(numbers[0].label)} حسب {g.label}" for g in groups[:2]] + [f"أعلى {re.sub('^ال', '', numbers[0].label)}"]
+            out += [f"{word} {plain_measure(numbers[0].label)} حسب الشهر"] if table.of("date") else []
         return [q for q in dict.fromkeys(out) if self.answer(q)][:6]
 
 

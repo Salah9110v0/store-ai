@@ -1034,7 +1034,7 @@
       html += `
         <div class="card-advisory">
           <div class="direct-answer-header">
-            <span class="direct-kpi-badge" style="color: #fbbf24; border-color: rgba(251,191,36,0.35); background: rgba(251,191,36,0.15);">💼 استشارة وتوصيات إدارية</span>
+            <span class="direct-kpi-badge" style="color: #fbbf24; border-color: rgba(251,191,36,0.35); background: rgba(251,191,36,0.15);">${escapeHtml(adv.badge || '💼 استشارة وتوصيات إدارية')}</span>
           </div>
           <div class="direct-summary-box" style="border-right-color: #fbbf24; margin-bottom: 12px;">
             ${escapeHtml(adv.summary)}

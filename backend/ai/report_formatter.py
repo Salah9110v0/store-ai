@@ -89,6 +89,7 @@ SOURCE_LABELS = {
     "rules": "تقرير جاهز من البيانات",
     "model": "استعلام كتبه النموذج - راجعه",
     "advice": "مبني على أرقام محلك",
+    "ai": "الـAI فهم السؤال، والأرقام محسوبة",
     "none": "لا يوجد جواب",
 }
 
@@ -572,6 +573,18 @@ class ReportFormatter:
             answered_by="advice", sql_query=advice["sql"], deep_analysis=advice["summary"],
             advisory_info={"summary": advice["summary"], "actions": advice["actions"]}, row_count=len(advice["actions"]),
             suggested_questions=["ليش نزلت المبيعات؟", "كشف النواقص", "شو الأصناف اللي ما انباعت آخر 30 يوم؟"],
+        )
+
+    def format_analyst_report(self, user_prompt: str, facts: List[Tuple[str, str]], sql: str, exact: bool = True) -> Dict[str, Any]:
+        """Several computed results that together answer an open question."""
+        title, text = facts[0]
+        summary = (text if "التغيّر" in title or text.startswith(title) else f"{title}: {text}") if exact else "ما قدرت أجاوب على سؤالك بالضبط. هاي أقرب أرقام من بياناتك:"
+        actions = [{"type": "warning" if "📉" in title else "tip", "title": title, "text": text} for title, text in (facts[1:] if exact else facts)]
+        return self._payload(
+            title="تحليل السؤال من بياناتك" if exact else "أقرب أرقام لسؤالك", prompt=user_prompt, scenario="analyst", format_type="advisory", answered_by="ai",
+            sql_query=sql, deep_analysis="\n".join(([] if exact else [summary]) + [f"{title}: {text}" for title, text in facts]),
+            advisory_info={"summary": summary, "actions": actions, "badge": "🤖 تحليل الـAI"}, row_count=len(facts),
+            suggested_questions=self.generate_smart_suggestions("", user_prompt, {}, []),
         )
 
     def format_no_answer(self, user_prompt: str, sql: str = "", searched: bool = False, note: str = "") -> Dict[str, Any]:

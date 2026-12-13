@@ -149,6 +149,14 @@ def _month(m) -> str:
 
 # Arabic text of the app -> English, tried in this order. "§" stands for anything that came from the data.
 _PHRASES = [
+    (r"(.{3,40}?) نزلت( \S+%)?: كانت (.*?) (?:بالفترة اللي قبلها|ب(?=\S))(.*?)، وصارت (.*?) ب(.*?)(?=\.(?:\s|$))", lambda m: f"{m[1]} fell{m[2] or ''}: {m[3]} in {m[4] or 'the period before'}, then {m[5]} in {m[6]}"),
+    (r"(.{3,40}?) طلعت( \S+%)?: كانت (.*?) (?:بالفترة اللي قبلها|ب(?=\S))(.*?)، وصارت (.*?) ب(.*?)(?=\.(?:\s|$))", lambda m: f"{m[1]} rose{m[2] or ''}: {m[3]} in {m[4] or 'the period before'}, then {m[5]} in {m[6]}"),
+    (r"أكبر نزول كان من ", "The biggest drop was in "), (r"أكبر زيادة كان من ", "The biggest rise was in "),
+    (r"أعلى شهر (.*?)، وآخر شهر مكتمل (.*?)، واللي قبله ", r"best month \1, last complete month \2, the month before it "),
+    (r"انتبه: بيانات الفترة الأقدم بتبلش من (\S+?)، فهي مش كاملة\.", r"Note: the data of the earlier period starts on \1, so it is not complete."),
+    (r"تحليل السؤال من بياناتك", "Analysis from your data"), (r"أقرب أرقام لسؤالك", "The closest numbers to your question"),
+    (r"ما قدرت أجاوب على سؤالك بالضبط\. هاي أقرب أرقام من بياناتك:", "I could not answer your question exactly. These are the closest numbers in your data:"),
+    (r"تحليل الـAI", "AI analysis"), (r"الـAI فهم السؤال، والأرقام محسوبة", "understood by AI, numbers calculated"), (r"📉 التغيّر", "📉 Change"), (r"📈 التغيّر", "📈 Change"), (r"المجموع (?=\d)", "Total "),
     (r"بند وصل حد إعادة الطلب أو نزل تحته\. الأقل كمية:", "items reached the reorder level or went below it. Lowest quantities:"),
     # whole sentences
     (r"ما قدرت أفهم السؤال بشكل كافٍ لأعطيك رقماً موثوقاً، فما رح أخمّن\.", "I did not understand the question well enough to give a number you can rely on, so I will not guess."),
