@@ -2,6 +2,7 @@ import json
 import re
 from typing import Any, Callable, Dict, List, Optional
 
+from backend.ai.english import is_english, question_to_arabic
 from backend.ai.intent_analyzer import normalize_arabic
 from backend.ai.schema_profiler import build_source_signature, dialect_display_name, format_limit_query, get_sql_dialect
 
@@ -17,8 +18,9 @@ class ChartAdvisor:
         sanitize_fn: Optional[Callable[[str, Optional[str]], str]] = None,
         retry_sql_fn: Optional[Callable[[str, str, str], Optional[str]]] = None,
         metrics: Any = None,
+        any_table: Any = None,
     ):
-        self._metrics = metrics
+        self._metrics, self._any_table = metrics, any_table
         self.db = db
         self._get_llama_fn = get_llama_fn or (lambda: None)
         self._chat_fn = chat_fn or (lambda llama, **kw: llama.create_chat_completion(**kw))
@@ -99,8 +101,9 @@ class ChartAdvisor:
         dialect = get_sql_dialect(self.db)
         dialect_label = dialect_display_name(dialect)
 
-        norm_p = normalize_arabic(prompt)
-        if any(w in norm_p for w in ["توزيع", "نسب", "حصص", "دائري", "طرق الدفع"]):
+        asked = question_to_arabic(prompt) if is_english(prompt) else prompt
+        norm_p = normalize_arabic(asked)
+        if any(w in norm_p or w in prompt.lower() for w in ["توزيع", "نسب", "حصص", "دائري", "طرق الدفع", "share", "percent", "pie", "payment"]):
             chart_type = "doughnut"
         elif any(w in norm_p for w in ["تطور", "مسار", "عبر الزمن", "اشهر", "ايام", "شهري", "يومي", "خطي"]):
             chart_type = "line"
@@ -110,15 +113,19 @@ class ChartAdvisor:
         sql_query = None
         cols, rows, err = [], [], ""
         # السؤال المفهوم يُحسب بنفس تعريفات الشات، والباقي للنموذج
-        answer = self._metrics.answer(prompt) if self._metrics else None
-        missing = self._metrics.missing_data_note(prompt) if self._metrics and not answer else ""
+        shop = not (self._any_table and self._any_table.covers_everything())
+        answer = self._metrics.answer(asked) if self._metrics and shop else None
+        if answer is None and self._any_table and not shop:
+            answer = self._any_table.answer(prompt)
+        missing = self._metrics.missing_data_note(asked) if self._metrics and shop and not answer else ""
         if missing:
             return {"success": False, "error": missing}
-        if answer and answer["spec"]["dim"] and answer["rows"]:
+        if answer and answer["spec"].get("dim") not in (None, "rows") and answer["rows"]:
             label_col, main = answer["columns"][0][0], answer["main"]
             main_label = next(label for alias, label, _ in answer["columns"] if alias == main)
             cols = [label_col, main_label]
-            over_time = answer["spec"]["dim"] in ("month", "day", "hour") and not answer["spec"]["ranked"]
+            by = answer["spec"].get("dim") or ""
+            over_time = by in ("month", "day", "hour") and not answer["spec"].get("ranked") or bool(re.fullmatch(r"\d{4}-\d\d(?:-\d\d)?", str(answer["rows"][0][label_col])))
             picked = answer["rows"][-31:] if over_time else answer["rows"][:12]
             chart_type = "line" if over_time else "bar" if chart_type == "line" else chart_type
             rows = [{label_col: r[label_col], main_label: r[main]} for r in picked]
@@ -228,14 +235,14 @@ SQL Query:"""
         ]
         border_palette = [c.replace("0.75", "1.0") for c in palette]
 
-        top_name = labels[0] if labels else ""
-        top_val = values[0] if values else 0.0
-        summary = f"تصدّر ({top_name}) الترتيب بمؤشر بلغ {top_val:,.2f}، محققاً المركز الأول ضمن المقارنة."
+        ranked = sorted(zip(values, labels), key=lambda v: -v[0])
+        top_val, top_name = ranked[0] if ranked else (0.0, "")
+        summary = f"الأعلى {top_name}: {top_val:,.10g}."
         if len(labels) >= 2:
-            second_name, second_val = labels[1], values[1]
-            diff = top_val - second_val
+            second_val, second_name = ranked[1]
+            diff = round(top_val - second_val, 2)
             pct = (diff / second_val * 100) if second_val else 0
-            summary += f" ويليه ({second_name}) بقيمة {second_val:,.2f} (بفارق {diff:,.2f} / {pct:+.1f}%)."
+            summary += f" وبعده {second_name}: {second_val:,.10g}، يعني الأول أعلى بـ{diff:,.10g} ({pct:.1f}%)." if second_val > 0 and diff else f" وبعده {second_name}: {second_val:,.10g}."
 
         roles = self.extract_schema_roles(tables)
         candidates: List[str] = []
@@ -245,8 +252,10 @@ SQL Query:"""
             candidates.append(f"مقارنة {roles['metric_col']} حسب ({roles['alt_cat_col']})")
         if roles.get("cat_col") and roles.get("price_col") and roles["cat_col"] != roles["price_col"]:
             candidates.append(f"متوسط ({roles['price_col']}) بحسب ({roles['cat_col']})")
-        candidates.extend(self.get_dynamic_chart_suggestions())
-        follow_up_charts = self.filter_suggestions_against_schema(candidates, roles)[:4]
+        ideas = self.get_dynamic_chart_suggestions()
+        if not shop or (self._metrics and self._metrics.breakdown("revenue", ("month",))):
+            candidates = []  # the ideas are charts the app can surely draw
+        follow_up_charts = self.filter_suggestions_against_schema(candidates + ideas, roles)[:5]
 
         return {
             "success": True,
@@ -280,6 +289,12 @@ SQL Query:"""
                 # بيانات محل: رسوم محسوبة يقدر التطبيق يرسمها أكيد
                 ideas = ["مبيعات كل فرع", "المبيعات حسب الشهر", "مبيعات كل قسم", "أكثر الأصناف مبيعاً", "المبيعات حسب طريقة الدفع", "المبيعات حسب يوم الأسبوع"]
                 return [i for i in ideas if (self._metrics.answer(i) or {}).get("rows")][:5]
+
+            if self._any_table and self._any_table.covers_everything():
+                ideas = [q for q in self._any_table.example_questions() if " حسب " in q][:5]
+                if ideas:
+                    self._chart_suggestions_cache = {"sig": sig, "items": ideas}
+                    return ideas
 
             llm_candidates: List[str] = []
             llama = self._get_llama_fn()

@@ -6,6 +6,8 @@
 (function () {
   'use strict';
 
+  const { t } = window.I18N;
+
   // State
   let pyApi = null;
   let activeTab = 'tab-chat';
@@ -29,12 +31,10 @@
   let currentLowStockData = [];
   let currentPoQtyMap = {};
   let currentCurrencySymbol = '';
-  let currentBranding = {
-    watermark_text: 'AI Store Manager | مساعد المدير الذكي',
-    is_customized: false,
-    effective_title: 'لوحة إدارة المتجر الذكية',
-    effective_subtitle: 'Store AI Executive Assistant'
-  };
+  let currentBranding = null;
+  let activeSessionTitle = '';
+  let homeQuestions = [];
+  let lastCustomChart = null;
   let pendingLogoSourcePath = '';
   let clearBrandLogoPending = false;
   let pendingToasts = [];
@@ -45,28 +45,28 @@
       host: 'localhost\\SQLEXPRESS',
       port: 1433,
       db: 'StoreDB',
-      guide: 'قالب SQLEXPRESS المحلي: مثالي لبرامج المحاسبة المحلية المثبتة على نفس الجهاز. اترك المستخدم وكلمة المرور فارغين لمصادقة Windows.'
+      guide: 'لبرامج المحاسبة اللي على نفس الجهاز. اترك اسم المستخدم وكلمة المرور فاضيين.'
     },
     lan_pos: {
       engine: 'sqlserver',
       host: '192.168.1.100\\SQLEXPRESS',
       port: 1433,
       db: 'POS_DB',
-      guide: 'قالب شبكة نقاط البيع (LAN): استبدل عنوان الـ IP بعنوان سيرفر المحاسبة وتأكد من تفعيل TCP/IP وفتح المنفذ 1433.'
+      guide: 'حط عنوان جهاز المحاسبة بدل 192.168.1.100، وتأكد إنه TCP/IP شغال والمنفذ 1433 مفتوح.'
     },
     postgres: {
       engine: 'postgres',
       host: 'localhost',
       port: 5432,
       db: 'store_db',
-      guide: 'قالب PostgreSQL: يدعم قواعد البيانات المحلية والسحابية عبر المنفذ الافتراضي 5432.'
+      guide: 'المنفذ المعتاد 5432. تأكد من العنوان واسم قاعدة البيانات.'
     },
     mysql: {
       engine: 'mysql',
       host: 'localhost',
       port: 3306,
       db: 'pos_store',
-      guide: 'قالب MySQL / MariaDB: مناسب لأنظمة المتاجر ونقاط البيع المبنية على MySQL عبر المنفذ 3306.'
+      guide: 'المنفذ المعتاد 3306. تأكد من العنوان واسم قاعدة البيانات.'
     }
   };
 
@@ -101,10 +101,6 @@
 
     // KPI elements
     kpiHeaderBar: document.getElementById('kpi-header-bar'),
-    kpiRevenue: document.getElementById('kpi-total-revenue'),
-    kpiInvoices: document.getElementById('kpi-total-invoices'),
-    kpiStock: document.getElementById('kpi-total-stock'),
-    kpiLowStock: document.getElementById('kpi-low-stock-count'),
 
     // Analyzing Overlay
     aiAnalyzingOverlay: document.getElementById('ai-analyzing-overlay'),
@@ -123,8 +119,6 @@
     btnHeaderPrivacy: document.getElementById('btn-header-privacy'),
     btnHeaderSettings: document.getElementById('btn-header-settings'),
     btnHeaderSync: document.getElementById('btn-header-sync'),
-    btnHeaderHistory: document.getElementById('btn-header-history'),
-    btnHeaderNewSession: document.getElementById('btn-header-new-session'),
     btnExplorerPrev: document.getElementById('btn-explorer-prev'),
     btnExplorerNext: document.getElementById('btn-explorer-next'),
     explorerPageInfo: document.getElementById('explorer-page-info'),
@@ -148,22 +142,18 @@
     chatMessages: document.getElementById('chat-messages-container'),
     chatInput: document.getElementById('chat-user-input'),
     btnSendChat: document.getElementById('btn-send-chat'),
-    quickPills: document.querySelectorAll('.quick-pill'),
 
     // Settings Modal & Diagnostics
     modalAiText: document.getElementById('modal-ai-text'),
     modalAiDot: document.getElementById('modal-ai-dot'),
-    modalAiDesc: document.getElementById('modal-ai-desc'),
     btnModalTestAi: document.getElementById('btn-modal-test-ai'),
     btnModalClearMemory: document.getElementById('btn-modal-clear-memory'),
     modalSourceName: document.getElementById('modal-source-name'),
-    modalActiveSourcePill: document.getElementById('modal-active-source-pill'),
 
     // Setup Wizard Modal
     wizardModal: document.getElementById('setup-wizard-modal'),
     wizardWelcomeBanner: document.getElementById('wizard-welcome-banner'),
     btnCloseWizard: document.getElementById('btn-close-wizard'),
-    btnCancelWizard: document.getElementById('btn-cancel-wizard'),
     btnSaveWizard: document.getElementById('btn-save-wizard'),
     btnLoadDemo: document.getElementById('btn-load-demo'),
     wizardSrcBtns: document.querySelectorAll('.wizard-src-btn'),
@@ -216,7 +206,6 @@
     btnPinLockNow: document.getElementById('btn-pin-lock-now'),
     btnPinDisable: document.getElementById('btn-pin-disable'),
     btnPrivacyCancel: document.getElementById('btn-privacy-cancel'),
-    brandCustomBadge: document.getElementById('brand-custom-badge'),
     brandCompanyInput: document.getElementById('brand-company-input'),
     brandSubtitleInput: document.getElementById('brand-subtitle-input'),
     brandWatermarkInput: document.getElementById('brand-watermark-input'),
@@ -244,9 +233,15 @@
   // ==========================================
   async function initApp() {
     await initBridge();
-
+    try {
+      await restorePreferences();
+    } catch (e) {
+      console.warn('Preferences not restored:', e);
+    }
     setupEventListeners();
+    setupPreferences();
     initShortcutsManager();
+    document.body.classList.remove('booting');
 
     // Check if valid data source exists, otherwise open first-run setup wizard
     try {
@@ -287,10 +282,11 @@
 
   function renderSyncState(state) {
     if (!elements.syncState) return;
-    const time = state.synced_at ? new Date(state.synced_at * 1000).toLocaleTimeString('ar-JO-u-nu-latn', { hour: '2-digit', minute: '2-digit' }) : '';
+    const locale = I18N.lang === 'en' ? 'en-GB' : 'ar-JO-u-nu-latn';
+    const time = state.synced_at ? new Date(state.synced_at * 1000).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hour12: true }) : '';
     elements.syncState.classList.toggle('sync-error', Boolean(state.error));
-    elements.syncState.textContent = state.syncing ? 'بقرأ البيانات الجديدة...' : time ? `آخر تحديث ${time}` : '';
-    elements.syncState.title = state.error || 'البرنامج بيتابع بياناتك وبيحدّث الأرقام لحاله';
+    elements.syncState.textContent = state.syncing ? t('بقرأ البيانات الجديدة...') : time ? t('آخر تحديث {time}', { time }) : t('تحديث البيانات');
+    elements.btnHeaderSync.title = state.error || t('تحديث البيانات الآن');
   }
 
   async function refreshAllData() {
@@ -339,7 +335,7 @@
     if (elements.btnHeaderSync) {
       elements.btnHeaderSync.addEventListener('click', async () => {
         elements.btnHeaderSync.classList.add('loading');
-        showAnalyzingOverlay('جاري إعادة فحص ومزامنة البيانات بالذكاء الاصطناعي...', 'تحديث كافة المؤشرات وقراءة التغييرات الحية');
+        showAnalyzingOverlay(t('بقرأ بياناتك من جديد...'));
         try {
           if (pyApi && pyApi.reanalyze_database) {
             await pyApi.reanalyze_database();
@@ -352,12 +348,6 @@
           hideAnalyzingOverlay();
         }
       });
-    }
-    if (elements.btnHeaderHistory) {
-      elements.btnHeaderHistory.addEventListener('click', toggleHistoryDrawer);
-    }
-    if (elements.btnHeaderNewSession) {
-      elements.btnHeaderNewSession.addEventListener('click', createNewSession);
     }
 
     // Chat Drawer Toggle
@@ -372,33 +362,27 @@
     if (elements.btnModalTestAi) {
       elements.btnModalTestAi.addEventListener('click', async () => {
         if (!pyApi) return;
-        elements.btnModalTestAi.textContent = 'جاري الفحص...';
+        elements.btnModalTestAi.disabled = true;
         try {
           const res = await pyApi.test_ai_connection();
           if (res && res.success) {
-            if (elements.modalAiText) {
-              elements.modalAiText.textContent = res.text;
-              elements.modalAiText.style.color = res.color || 'var(--apple-green)';
-            }
-            if (elements.modalAiDot && res.color) {
-              elements.modalAiDot.style.background = res.color;
-            }
-            showToast(`✅ ${res.message}`, 'success');
+            showAiStatus(res);
+            showToast(res.message, 'success');
           } else {
-            showToast(`⚠️ تنبيه: ${res?.error || 'تعذر فحص المحرك'}`, 'warning');
+            showToast(res?.error || t('ما قدرت أفحص الذكاء الاصطناعي.'), 'warning');
           }
         } catch (err) {
-          showToast(`❌ خطأ أثناء الفحص: ${err}`, 'error');
+          showToast(t('صار خطأ: {error}', { error: err }), 'error');
         } finally {
-          elements.btnModalTestAi.innerHTML = `<svg width="13" height="13"><use href="#icon-refresh"></use></svg> إعادة فحص استجابة الموديل`;
+          elements.btnModalTestAi.disabled = false;
         }
       });
     }
 
     if (elements.btnModalClearMemory) {
       elements.btnModalClearMemory.addEventListener('click', async () => {
+        closeSetupWizard();
         await createNewSession();
-        showToast('✅ تم مسح ذاكرة المحادثة وبدء جلسة عمل جديدة بنجاح.', 'success');
       });
     }
 
@@ -411,38 +395,26 @@
       }
     });
 
-    // Quick Suggestions
-    elements.quickPills.forEach(pill => {
-      pill.addEventListener('click', () => {
-        const prompt = pill.getAttribute('data-prompt');
-        if (prompt) {
-          switchTab('tab-chat');
-          elements.chatInput.value = prompt;
-          handleSendMessage();
-        }
-      });
-    });
-
     // Charts Refresh & Export
     if (elements.btnRefreshCharts) elements.btnRefreshCharts.addEventListener('click', loadChartsData);
     if (elements.btnExportTrendChart) {
       elements.btnExportTrendChart.addEventListener('click', async () => {
-        await exportChartToImage(elements.canvasTrend, 'مسار_المبيعات_والإيرادات_الدورية');
+        await exportChartToImage(elements.canvasTrend, document.getElementById('title-chart-trend').textContent);
       });
     }
     if (elements.btnExportTopChart) {
       elements.btnExportTopChart.addEventListener('click', async () => {
-        await exportChartToImage(elements.canvasTop, 'الأصناف_الأكثر_طلبا_ومبيعا');
+        await exportChartToImage(elements.canvasTop, document.getElementById('title-chart-top').textContent);
       });
     }
     if (elements.btnExportCategoriesChart) {
       elements.btnExportCategoriesChart.addEventListener('click', async () => {
-        await exportChartToImage(elements.canvasCategories, 'توزيع_الإيرادات_حسب_الأقسام');
+        await exportChartToImage(elements.canvasCategories, document.getElementById('title-chart-categories').textContent);
       });
     }
     if (elements.btnExportAiChart) {
       elements.btnExportAiChart.addEventListener('click', async () => {
-        const title = (elements.aiCustomChartTitle ? elements.aiCustomChartTitle.textContent : '').trim() || 'الرسم_المخصص_بالذكاء_الاصطناعي';
+        const title = elements.aiCustomChartTitle.textContent.trim();
         await exportChartToImage(elements.canvasCustomChart, title);
       });
     }
@@ -513,7 +485,6 @@
       elements.btnWizardTestConn.addEventListener('click', handleTestWizardConnection);
     }
     if (elements.btnCloseWizard) elements.btnCloseWizard.addEventListener('click', closeSetupWizard);
-    if (elements.btnCancelWizard) elements.btnCancelWizard.addEventListener('click', closeSetupWizard);
     if (elements.btnSaveWizard) elements.btnSaveWizard.addEventListener('click', saveSetupWizard);
     if (elements.btnSaveColumns) elements.btnSaveColumns.addEventListener('click', saveColumnRoles);
     if (elements.btnLoadDemo) elements.btnLoadDemo.addEventListener('click', handleLoadDemoData);
@@ -545,11 +516,7 @@
         } else {
           if (grpFile) grpFile.style.display = 'flex';
           if (grpSql) grpSql.style.display = 'none';
-          if (elements.wizardFilePath) {
-            if (stype === 'excel') elements.wizardFilePath.placeholder = 'اختر ملف Excel بصيغة (.xlsx أو .xls)...';
-            else if (stype === 'sqlite') elements.wizardFilePath.placeholder = 'اختر قاعدة بيانات SQLite بصيغة (.db أو .sqlite)...';
-            else if (stype === 'csv') elements.wizardFilePath.placeholder = 'اختر ملف بيانات CSV بصيغة (.csv)...';
-          }
+          elements.wizardFilePath.placeholder = { excel: 'C:\\store_data.xlsx', sqlite: 'C:\\store_data.db', csv: 'C:\\store_data.csv' }[stype];
         }
       });
     });
@@ -563,20 +530,12 @@
   function switchTab(tabId) {
     activeTab = tabId;
     elements.tabButtons.forEach(btn => {
-      if (btn.getAttribute('data-tab') === tabId) {
-        btn.classList.add('active');
-      } else {
-        btn.classList.remove('active');
-      }
+      const on = btn.getAttribute('data-tab') === tabId;
+      btn.classList.toggle('active', on);
+      if (on) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
     });
-
-    elements.viewPanes.forEach(pane => {
-      if (pane.id === tabId) {
-        pane.classList.add('active');
-      } else {
-        pane.classList.remove('active');
-      }
-    });
+    elements.viewPanes.forEach(pane => pane.classList.toggle('active', pane.id === tabId));
 
     if (tabId === 'tab-charts') {
       loadChartsData();
@@ -589,7 +548,8 @@
     }
   }
 
-  function showToast(message, type = 'info', durationMs = 5000) {
+  function showToast(text, type = 'info', durationMs = 5000) {
+    const message = plain(text);
     const dlgOpen = document.querySelector('dialog[open]');
     if (dlgOpen) {
       pendingToasts.push({ message, type, durationMs });
@@ -615,9 +575,10 @@
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'btn-toast-close';
-    closeBtn.setAttribute('aria-label', 'إغلاق الإشعار');
+    closeBtn.setAttribute('aria-label', t('إغلاق'));
     closeBtn.textContent = '×';
 
+    item.innerHTML = icon({ success: 'icon-check', error: 'icon-alert', warning: 'icon-alert' }[type] || 'icon-info');
     item.appendChild(msgSpan);
     item.appendChild(closeBtn);
     region.appendChild(item);
@@ -655,17 +616,17 @@
     startTimer();
   }
 
-  function showConfirmModal(title, message, confirmLabel = 'تأكيد', isDanger = false) {
+  function showConfirmModal(title, message, confirmLabel = t('تأكيد'), isDanger = false) {
     const dlg = elements.confirmDialog;
     if (!dlg || typeof dlg.showModal !== 'function') {
       return Promise.resolve(false);
     }
     const opener = document.activeElement;
-    if (elements.confirmDialogTitle) elements.confirmDialogTitle.textContent = title || 'تأكيد الإجراء';
+    if (elements.confirmDialogTitle) elements.confirmDialogTitle.textContent = title || '';
     if (elements.confirmDialogMessage) elements.confirmDialogMessage.textContent = message || '';
     if (elements.btnConfirmOk) {
-      elements.btnConfirmOk.textContent = confirmLabel || 'تأكيد';
-      elements.btnConfirmOk.className = isDanger ? 'btn-sidebar-danger btn-secondary-glass' : 'btn-primary-glass';
+      elements.btnConfirmOk.textContent = confirmLabel;
+      elements.btnConfirmOk.className = isDanger ? 'btn btn-primary btn-danger' : 'btn btn-primary';
     }
     dlg.returnValue = '';
 
@@ -716,8 +677,8 @@
   // ==========================================
   function showAnalyzingOverlay(title, sub) {
     if (!elements.aiAnalyzingOverlay) return;
-    if (title && elements.analyzingTitle) elements.analyzingTitle.textContent = title;
-    if (sub && elements.analyzingSub) elements.analyzingSub.textContent = sub;
+    if (elements.analyzingTitle) elements.analyzingTitle.textContent = title || '';
+    if (elements.analyzingSub) elements.analyzingSub.textContent = sub || '';
     elements.aiAnalyzingOverlay.classList.remove('hidden');
   }
 
@@ -733,6 +694,8 @@
       const btn = document.createElement('button');
       btn.className = 'quick-pill';
       btn.dataset.prompt = q;
+      btn.type = 'button';
+      btn.dir = 'auto';
       btn.textContent = q;
       btn.addEventListener('click', () => {
         if (elements.chatInput) {
@@ -743,6 +706,44 @@
       });
       elements.chatQuickSuggestions.appendChild(btn);
     });
+  }
+
+  function renderKpiCards(kpis) {
+    // شريط المجاميع: الرقم كبير ووحدته صغيرة جنبه
+    const cards = kpis.cards && kpis.cards.length ? kpis.cards : [
+      { title: t('المبيعات'), formatted_value: kpis.total_revenue },
+      { title: t('الفواتير'), formatted_value: kpis.total_invoices },
+      { title: t('المخزون'), formatted_value: kpis.total_stock },
+      { title: t('النواقص'), formatted_value: kpis.low_stock_count }
+    ];
+    elements.kpiHeaderBar.innerHTML = cards.map(card => {
+      const [, number, unit] = /^([-+\d.,•]+)\s*(.*)$/.exec(card.formatted_value || '0') || [null, card.formatted_value, ''];
+      return `
+        <div class="kpi-card">
+          <span class="kpi-title" title="${escapeHtml(card.title)}">${escapeHtml(card.title)}</span>
+          <span class="kpi-value" title="${escapeHtml(card.formatted_value)}">${escapeHtml(number)}${unit ? ` <small>${escapeHtml(unit)}</small>` : ''}</span>
+        </div>`;
+    }).join('');
+  }
+
+  // عمود كله أرقام بينصف على جهة الأرقام
+  function numericColumns(headers, rows) {
+    const number = /^[-+‎]*[\d,]+(\.\d+)?\s*(%|[^\d\s-]\S{0,5})?$/;
+    return headers.map((_, i) => {
+      const values = rows.map(r => String(r[i] ?? '').trim()).filter(Boolean);
+      return values.length > 0 && values.every(v => v === '-' || v === '••••' || number.test(v));
+    });
+  }
+
+  function tableHtml(headers, rows) {
+    const num = numericColumns(headers, rows).map(n => (n ? ' class="num"' : ''));
+    return `<thead><tr>${headers.map((h, i) => `<th${num[i]}>${escapeHtml(h)}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map(row => `<tr>${row.map((v, i) => `<td${num[i]}><bdi>${escapeHtml(v)}</bdi></td>`).join('')}</tr>`).join('')}</tbody>`;
+  }
+
+  function reportLanguage(report) {
+    if (report.language) return report.language;
+    return /[؀-ۿ]/.test(`${report.title || ''}${report.deep_analysis || ''}`) ? 'ar' : I18N.lang;
   }
 
   async function loadKpis() {
@@ -758,53 +759,23 @@
       if (kpis.period_comparison) renderPeriodComparison(kpis.period_comparison, kpis.currency_symbol || '');
       if (kpis.privacy) applyPrivacyHeaderBadge(kpis.privacy);
 
-      // 1. تحديث اسم النظام ومجاله المكتشف بالذكاء الاصطناعي (أو هوية العميل المخصصة)
-      const hasCustomTitle = Boolean(kpis.branding && kpis.branding.company_name);
-      if (elements.brandSystemTitle) {
-        elements.brandSystemTitle.textContent = hasCustomTitle
-          ? kpis.branding.effective_title
-          : (kpis.system_title || 'لوحة إدارة المتجر الذكية');
-      }
-      if (elements.brandSystemSubtitle) {
-        const hasCustomSub = Boolean(kpis.branding && kpis.branding.subtitle);
-        elements.brandSystemSubtitle.textContent = hasCustomSub
-          ? kpis.branding.effective_subtitle
-          : (kpis.system_subtitle || 'Store AI Executive Assistant');
-      }
+      // اسم الشركة إذا انكتب بالإعدادات، وإلا الاسم المأخوذ من البيانات
+      const brand = kpis.branding || {};
+      elements.brandSystemTitle.textContent = (brand.company_name ? brand.effective_title : kpis.system_title) || t('لوحة إدارة المتجر');
+      elements.brandSystemSubtitle.textContent = brand.subtitle || 'Store AI';
 
-      // 2. تحديث قائمة الأسئلة الاستفسارية المقترحة تلقائياً
       if (kpis.suggested_questions && kpis.suggested_questions.length) {
-        renderQuickSuggestions(kpis.suggested_questions);
+        homeQuestions = kpis.suggested_questions;
+        if (isChatEmpty()) renderQuickSuggestions(homeQuestions);
+        if (kpis.is_shop === false) {  // المثال من أسئلة هاي البيانات، مش عن المبيعات
+          elements.chatInput.placeholder = t('اكتب سؤالك، مثل: {question}', { question: homeQuestions[0] });
+          document.getElementById('input-chart-prompt').placeholder = t('مثل: {question}', { question: homeQuestions[1] || homeQuestions[0] });
+        } else {
+          elements.chatInput.placeholder = t('اكتب سؤالك، مثل: كم مبيعات آخر 7 أيام؟');
+          document.getElementById('input-chart-prompt').placeholder = t('مثل: قارن مبيعات الفروع، أو المبيعات حسب الشهر');
+        }
       }
-
-      // 3. بناء وتحديث بطاقات الـ KPIs الأربعة بديناميكية تامة
-      if (kpis.cards && kpis.cards.length === 4 && elements.kpiHeaderBar) {
-        const colorClasses = ['kpi-revenue', 'kpi-invoices', 'kpi-stock', 'kpi-low-stock'];
-        elements.kpiHeaderBar.innerHTML = '';
-        kpis.cards.forEach((card, idx) => {
-          const cardDiv = document.createElement('div');
-          cardDiv.className = `kpi-card ${colorClasses[idx] || 'kpi-revenue'}`;
-          const iconId = card.icon || 'icon-stock';
-          cardDiv.innerHTML = `
-            <div class="kpi-content">
-              <span class="kpi-title" title="${escapeHtml(card.title)}">
-                <svg width="14" height="14"><use href="#${iconId}"></use></svg>
-                ${escapeHtml(card.title)}
-              </span>
-              <span class="kpi-value">${escapeHtml(card.formatted_value || '0')}</span>
-            </div>
-            <div class="kpi-icon-pill">
-              <svg width="18" height="18"><use href="#${iconId}"></use></svg>
-            </div>
-          `;
-          elements.kpiHeaderBar.appendChild(cardDiv);
-        });
-      } else {
-        if (elements.kpiRevenue) elements.kpiRevenue.textContent = kpis.total_revenue || '0.00';
-        if (elements.kpiInvoices) elements.kpiInvoices.textContent = kpis.total_invoices || '0 حركة';
-        if (elements.kpiStock) elements.kpiStock.textContent = kpis.total_stock || '0 قطعة';
-        if (elements.kpiLowStock) elements.kpiLowStock.textContent = kpis.low_stock_count || '0 صنف';
-      }
+      renderKpiCards(kpis);
     } catch (e) {
       console.error('Error loading KPIs:', e);
     }
@@ -816,7 +787,6 @@
       const src = await pyApi.get_active_source();
       const labelText = `${src.type_label}: ${src.display_name}`;
       if (elements.modalSourceName) elements.modalSourceName.textContent = labelText;
-      if (elements.sidebarSourceName) elements.sidebarSourceName.textContent = labelText;
       if (elements.wizardFilePath) elements.wizardFilePath.value = src.file_path || '';
 
       // مزامنة زر نوع المصدر وبيانات السيرفر المحفوظة داخل نافذة الإعدادات
@@ -862,21 +832,15 @@
   async function loadAiStatus() {
     if (!pyApi) return;
     try {
-      const status = await pyApi.get_ai_status();
-      if (elements.modalAiText) {
-        elements.modalAiText.textContent = status.text;
-        elements.modalAiText.style.color = status.color || 'var(--apple-green)';
-      }
-      if (elements.modalAiDot && status.color) {
-        elements.modalAiDot.style.background = status.color;
-      }
-      if (elements.sidebarAiText) elements.sidebarAiText.textContent = status.text;
-      if (elements.dotAiStatus && status.color) {
-        elements.dotAiStatus.style.background = status.color;
-      }
+      showAiStatus(await pyApi.get_ai_status());
     } catch (e) {
       console.error('Error loading AI status:', e);
     }
+  }
+
+  function showAiStatus(status) {
+    if (elements.modalAiText) elements.modalAiText.textContent = plain(status.text);
+    if (elements.modalAiDot && status.color) elements.modalAiDot.style.background = status.color;
   }
 
   // ==========================================
@@ -904,7 +868,7 @@
       loadSessions(false);
     } catch (e) {
       removeElementById(loadingId);
-      appendErrorBubble(`حدث خطأ أثناء معالجة السؤال: ${e}`);
+      appendErrorBubble(t('صار خطأ: {error}', { error: e }));
     } finally {
       elements.btnSendChat.disabled = false;
       elements.chatInput.focus();
@@ -912,13 +876,11 @@
   }
 
   function appendUserBubble(text) {
+    elements.chatMessages.querySelector('.empty-chat')?.remove();
+    setChatEmpty(false);
     const div = document.createElement('div');
     div.className = 'chat-msg-user';
-    const timeStr = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
-    div.innerHTML = `
-      <div>${escapeHtml(text)}</div>
-      <div class="bubble-time">${timeStr}</div>
-    `;
+    div.innerHTML = `<span dir="auto">${escapeHtml(text)}</span>`;
     elements.chatMessages.appendChild(div);
     scrollToBottom();
   }
@@ -926,308 +888,134 @@
   function appendLoadingBubble(id) {
     const div = document.createElement('div');
     div.id = id;
-    div.className = 'chat-msg-ai';
-    div.innerHTML = `
-      <div style="display: flex; align-items: center; gap: 10px; color: var(--apple-cyan);">
-        <span class="dot-indicator" style="background: var(--apple-cyan); animation: pulseDot 1s infinite;"></span>
-        <span>جاري تحليل استفسار المدير العام واستعلام مركز البيانات...</span>
-      </div>
-    `;
+    div.className = 'chat-msg-ai chat-loading';
+    div.setAttribute('role', 'status');
+    div.textContent = t('بحسب الجواب من بياناتك...');
     elements.chatMessages.appendChild(div);
     scrollToBottom();
   }
 
   function appendErrorBubble(errText) {
     const div = document.createElement('div');
-    div.className = 'chat-msg-ai';
-    div.style.borderColor = 'rgba(255, 69, 58, 0.4)';
-    div.innerHTML = `
-      <div style="color: var(--apple-red); font-weight: 600;">⚠️ تنبيه</div>
-      <div style="color: var(--text-primary); font-size: 13px;">${escapeHtml(errText)}</div>
-    `;
+    div.className = 'chat-msg-ai chat-error';
+    div.innerHTML = `${icon('icon-alert')}<span>${escapeHtml(errText)}</span>`;
     elements.chatMessages.appendChild(div);
     scrollToBottom();
   }
 
   function appendAiReportCard(report) {
-    const div = document.createElement('div');
+    const lang = reportLanguage(report);
+    const say = (text) => escapeHtml(plain(text));
+    const facts = (items) => (items && items.length
+      ? `<dl class="facts">${items.map(m => `<div><dt>${say(m.label)}</dt><dd><bdi>${say(m.value)}</bdi></dd></div>`).join('')}</dl>` : '');
+    const text = (value) => (value ? `<p class="answer-text">${say(value)}</p>` : '');
+    const div = document.createElement('article');
     div.className = 'chat-msg-ai';
+    div.lang = lang;
+    div.dir = lang === 'en' ? 'ltr' : 'rtl';
 
-    // 1. Header
     let html = `
       <div class="report-header">
         <div class="report-title-box">
-          <span class="report-title">${escapeHtml(report.title || 'تقرير استعلام مباشر')}</span>
-          <span class="report-badge">${escapeHtml(report.source_label || 'من بياناتك')}</span>
+          <h2 class="report-title">${say(String(report.title || t('الجواب')).replaceAll(' | ', lang === 'en' ? ', ' : '، '))}</h2>
+          <span class="report-source">${say(report.source_label || t('من بياناتك'))}</span>
         </div>
-        <button type="button" class="btn-export-pdf" title="تصدير التقرير بصيغة PDF عربية احترافية">
-          📄 تصدير PDF
-        </button>
-      </div>
-    `;
+        <button type="button" class="btn btn-quiet btn-export-pdf" title="${escapeHtml(t('حفظ الجواب PDF'))}">${icon('icon-brief')}PDF</button>
+      </div>`;
 
-    // 2. Adaptive Rendering based on format_type
     if (report.format_type === 'direct_kpi' && report.direct_kpi) {
       const dk = report.direct_kpi;
+      const value = plain(dk.main_value);
       html += `
-        <div class="card-direct-answer">
-          <div class="direct-answer-header">
-            <span class="direct-kpi-badge">✨ ${escapeHtml(dk.badge_text || 'النتيجة المباشرة')}</span>
-            <span style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(report.source_label || 'استعلام مباشر')}</span>
-          </div>
-          <div class="direct-main-box">
-            <div class="direct-kpi-val">${escapeHtml(dk.main_value)}</div>
-            <div class="direct-kpi-lbl">${escapeHtml(dk.main_label)}</div>
-          </div>
-      `;
-      if (dk.meta_items && dk.meta_items.length > 0) {
-        html += `<div class="direct-meta-grid">`;
-        dk.meta_items.forEach(item => {
-          html += `
-            <div class="direct-meta-item">
-              <div class="direct-meta-lbl">${escapeHtml(item.label)}</div>
-              <div class="direct-meta-val">${escapeHtml(item.value)}</div>
-            </div>
-          `;
-        });
-        html += `</div>`;
-      }
-      if (dk.summary) {
-        html += `<div class="direct-summary-box">💡 ${escapeHtml(dk.summary)}</div>`;
-      }
-      html += `</div>`;
+        <div class="direct-kpi-val${value.length > 22 ? ' long' : ''}"><bdi>${escapeHtml(value)}</bdi></div>
+        <div class="direct-kpi-lbl">${say(dk.main_label)}</div>
+        ${text(dk.summary)}${facts(dk.meta_items)}`;
 
     } else if (report.format_type === 'comparison' && report.comparison_info) {
       const ci = report.comparison_info;
-      html += `
-        <div class="card-comparison">
-          <div class="direct-answer-header">
-            <span class="direct-kpi-badge" style="color: #a7f3d0; border-color: rgba(52,211,153,0.35); background: rgba(52,211,153,0.15);">⚖️ مقارنة أداء مباشرة</span>
-            <span style="font-size: 11.5px; color: var(--text-muted);">${escapeHtml(report.source_label || 'مقارنة')}</span>
-          </div>
-          <div class="comparison-grid">
-      `;
-      ci.entities.forEach(e => {
-        html += `
+      html += `<div class="comparison-grid">${ci.entities.map(e => `
           <div class="comparison-tile">
-            <div class="comparison-name">${escapeHtml(e.name)}</div>
-            <div class="comparison-val">${escapeHtml(e.value)}</div>
-            <div class="comparison-lbl">${escapeHtml(e.metric_label)}</div>
-        `;
-        if (e.details && e.details.length > 0) {
-          html += `<div class="comparison-details">`;
-          e.details.forEach(d => {
-            html += `<div>${escapeHtml(d.label)}: <strong>${escapeHtml(d.value)}</strong></div>`;
-          });
-          html += `</div>`;
-        }
-        html += `</div>`;
-      });
-      html += `</div>`;
-      if (ci.verdict) {
-        html += `<div class="comparison-verdict">🎯 ${escapeHtml(ci.verdict)}</div>`;
-      }
-      html += `</div>`;
+            <div class="comparison-name">${say(e.name)}</div>
+            <div class="comparison-val"><bdi>${say(e.value)}</bdi></div>
+            <div class="comparison-lbl">${say(e.metric_label)}</div>
+            ${(e.details || []).map(d => `<div class="comparison-details">${say(d.label)}: <strong>${say(d.value)}</strong></div>`).join('')}
+          </div>`).join('')}</div>${text(ci.verdict)}`;
 
     } else if (report.format_type === 'advisory' && report.advisory_info) {
       const adv = report.advisory_info;
-      html += `
-        <div class="card-advisory">
-          <div class="direct-answer-header">
-            <span class="direct-kpi-badge" style="color: #fbbf24; border-color: rgba(251,191,36,0.35); background: rgba(251,191,36,0.15);">${escapeHtml(adv.badge || '💼 استشارة وتوصيات إدارية')}</span>
-          </div>
-          <div class="direct-summary-box" style="border-right-color: #fbbf24; margin-bottom: 12px;">
-            ${escapeHtml(adv.summary)}
-          </div>
-          <div class="advisory-actions-list">
-      `;
-      adv.actions.forEach(act => {
-        html += `
-          <div class="advisory-action-item ${act.type || 'action'}">
+      const icons = { action: 'icon-check', tip: 'icon-bulb', warning: 'icon-alert' };
+      html += `${text(adv.summary)}
+        <ul class="advisory-actions-list">${adv.actions.map(act => `
+          <li class="advisory-action-item ${escapeHtml(act.type || 'action')}">${icon(icons[act.type] || 'icon-check')}
             <div>
-              <div class="advisory-item-title">${escapeHtml(act.title)}</div>
-              <div class="advisory-item-text">${escapeHtml(act.text)}</div>
+              <div class="advisory-item-title">${say(act.title)}</div>
+              <div class="advisory-item-text">${say(act.text)}</div>
             </div>
-          </div>
-        `;
-      });
-      html += `</div></div>`;
+          </li>`).join('')}</ul>`;
 
     } else {
-      // Traditional Full Report / Metrics
       if (report.metrics && report.metrics.length > 0) {
-        html += `<div class="report-kpi-grid">`;
-        report.metrics.forEach(m => {
-          html += `
-            <div class="rep-kpi-box">
-              <div class="rep-kpi-lbl">${escapeHtml(m.label)}</div>
-              <div class="rep-kpi-val" style="color: ${m.color || '#fff'}">${escapeHtml(m.value)}</div>
-            </div>
-          `;
-        });
-        html += `</div>`;
+        html += `<div class="report-kpi-grid">${report.metrics.map(m => `
+          <div><div class="rep-kpi-lbl">${say(m.label)}</div><div class="rep-kpi-val"><bdi>${say(m.value)}</bdi></div></div>`).join('')}</div>`;
       }
-
-      if (report.deep_analysis) {
-        html += `
-          <div class="report-analysis-box">
-            <div class="analysis-header">
-              💡 الخلاصة
-            </div>
-            <div class="analysis-text">${escapeHtml(report.deep_analysis)}</div>
-          </div>
-        `;
-      }
-
+      html += text(report.deep_analysis);
       if (report.recommendations && report.recommendations.length > 0) {
-        html += `
-          <div class="report-recommendations">
-            <div class="rec-title">⚡ ملاحظات:</div>
-            <ul class="rec-list">
-        `;
-        report.recommendations.forEach(r => {
-          html += `<li class="rec-item">${escapeHtml(r)}</li>`;
-        });
-        html += `</ul></div>`;
+        html += `<ul class="rec-list">${report.recommendations.map(r => `<li>${say(r)}</li>`).join('')}</ul>`;
       }
     }
 
-    // 5. Data Table Section (For table_list or full_report, or when rows exist and not direct_kpi with 1 row)
-    if (report.format_type !== 'direct_kpi' && report.table_headers && report.table_headers.length > 0 && report.table_rows && report.table_rows.length > 0) {
-      const tableId = 'report-table-' + Date.now();
+    const headers = report.table_headers || [];
+    const rows = report.table_rows || [];
+    if (report.format_type !== 'direct_kpi' && headers.length > 0 && rows.length > 0) {
       html += `
         <div class="report-table-section">
           <div class="table-toolbar">
-            <span class="table-count-label">إجمالي السجلات: ${report.table_rows.length} سجل</span>
-            <button class="btn-export-excel" data-title="${escapeHtml(report.title || 'تقرير')}" data-table-id="${tableId}">
-              <svg width="14" height="14"><use href="#icon-excel"></use></svg>
-              تصدير التقرير إلى Excel
-            </button>
+            <span>${escapeHtml(t('عدد السطور: {n}', { n: rows.length }))}</span>
+            <button type="button" class="btn btn-quiet btn-export-excel">${icon('icon-excel')}Excel</button>
           </div>
-          <div class="table-responsive-box" role="region" aria-label="جدول نتائج التقرير" tabindex="0">
-            <table class="modern-table" id="${tableId}">
-              <thead>
-                <tr>
-      `;
-      report.table_headers.forEach(h => {
-        html += `<th>${escapeHtml(h)}</th>`;
-      });
-      html += `</tr></thead><tbody>`;
-
-      report.table_rows.forEach(row => {
-        html += `<tr>`;
-        row.forEach(val => {
-          html += `<td>${escapeHtml(val)}</td>`;
-        });
-        html += `</tr>`;
-      });
-
-      html += `</tbody></table></div></div>`;
+          <div class="table-responsive-box" role="region" aria-label="${escapeHtml(t('جدول الجواب'))}" tabindex="0">
+            <table class="modern-table">${tableHtml(headers, rows)}</table>
+          </div>
+        </div>`;
     }
 
-    // 6. Collapsible SQL Inspector Accordion
     if (report.sql_query || report.sql) {
-      const sqlText = report.sql_query || report.sql;
       html += `
-        <div class="sql-accordion">
-          <div class="sql-acc-header" onclick="this.parentElement.classList.toggle('open')">
-            <span>🔍 كشف استعلام SQL والعمليات الفنية المباشرة</span>
-            <span style="font-size: 10px; opacity: 0.7;">انقر للإظهار / الإخفاء ▼</span>
-          </div>
-          <div class="sql-code-box">${escapeHtml(sqlText)}</div>
-        </div>
-      `;
+        <details class="sql-accordion">
+          <summary>${escapeHtml(t('كيف انحسب الجواب (SQL)'))}</summary>
+          <div class="sql-code-box">${escapeHtml(report.sql_query || report.sql)}</div>
+        </details>`;
     }
-
-    // 7. Dynamic AI Follow-up Questions (محرّك الأسئلة الذكية التفاعلية)
-    if (report.suggested_questions && report.suggested_questions.length > 0) {
-      html += `
-        <div class="report-suggested-questions">
-          <div class="suggested-q-title">
-            ✨ أسئلة تكمّل هذا الجواب (انقر للسؤال فوراً):
-          </div>
-          <div class="suggested-q-chips">
-      `;
-      report.suggested_questions.forEach(q => {
-        html += `<button class="dynamic-ai-chip" data-prompt="${escapeHtml(q)}">💡 ${escapeHtml(q)}</button>`;
-      });
-      html += `</div></div>`;
-    }
-
     div.innerHTML = html;
 
-    // Attach export listeners (Excel + PDF)
-    const exportBtn = div.querySelector('.btn-export-excel');
-    if (exportBtn) {
-      exportBtn.addEventListener('click', () => {
-        const title = exportBtn.getAttribute('data-title');
-        exportReportToExcel(title, report.table_headers, report.table_rows);
-      });
-    }
-    const exportPdfBtn = div.querySelector('.btn-export-pdf');
-    if (exportPdfBtn) {
-      exportPdfBtn.addEventListener('click', () => {
-        const title = report.title || 'تقرير استعلام مباشر';
-        const pdfSummary = report.deep_analysis
-          || (report.direct_kpi && report.direct_kpi.summary)
-          || (report.advisory_info && report.advisory_info.summary)
-          || (report.comparison_info && report.comparison_info.verdict)
-          || '';
-        let pdfHeaders = report.table_headers || [];
-        let pdfRows = report.table_rows || [];
-        if ((!pdfHeaders.length || !pdfRows.length) && report.direct_kpi) {
-          pdfHeaders = ['المؤشر', 'القيمة'];
-          pdfRows = [[report.direct_kpi.main_label || 'النتيجة', report.direct_kpi.main_value || '']];
-          if (report.direct_kpi.meta_items) {
-            report.direct_kpi.meta_items.forEach(item => pdfRows.push([item.label, item.value]));
-          }
-        }
-        exportReportToPdf(title, pdfHeaders, pdfRows, pdfSummary);
-      });
-    }
-
-    // Attach suggested question chips listeners
-    div.querySelectorAll('.dynamic-ai-chip').forEach(chip => {
-      chip.addEventListener('click', () => {
-        const prompt = chip.getAttribute('data-prompt');
-        if (prompt) {
-          switchTab('tab-chat');
-          elements.chatInput.value = prompt;
-          handleSendMessage();
-        }
-      });
+    div.querySelector('.btn-export-excel')?.addEventListener('click', () => {
+      exportReportToExcel(plain(report.title) || t('تقرير'), headers, rows);
+    });
+    div.querySelector('.btn-export-pdf').addEventListener('click', () => {
+      const summary = report.deep_analysis
+        || report.direct_kpi?.summary
+        || [report.advisory_info?.summary, ...(report.advisory_info?.actions || []).map(a => `${a.title}\n${a.text}`)].filter(Boolean).join('\n\n')
+        || report.comparison_info?.verdict
+        || '';
+      let pdfHeaders = headers;
+      let pdfRows = rows;
+      if ((!headers.length || !rows.length) && report.direct_kpi) {
+        const dk = report.direct_kpi;
+        pdfHeaders = lang === 'en' ? ['Figure', 'Value'] : ['المؤشر', 'القيمة'];
+        pdfRows = [[dk.main_label || '', dk.main_value || ''], ...(dk.meta_items || []).map(m => [m.label, m.value])];
+      }
+      exportReportToPdf(plain(report.title) || t('تقرير'), pdfHeaders, pdfRows, plain(summary), lang);
     });
 
     elements.chatMessages.appendChild(div);
     scrollToBottom();
-
-    // Update bottom suggestions bar dynamically
-    if (report.suggested_questions && report.suggested_questions.length > 0) {
-      updateDynamicQuickSuggestions(report.suggested_questions);
-    }
-  }
-
-  function updateDynamicQuickSuggestions(questions) {
-    if (!questions || !questions.length) return;
-    const container = document.getElementById('chat-quick-suggestions');
-    if (!container) return;
-    container.innerHTML = '';
-    questions.forEach(q => {
-      const btn = document.createElement('button');
-      btn.className = 'quick-pill dynamic-ai-pill';
-      btn.setAttribute('data-prompt', q);
-      btn.innerHTML = `✨ ${escapeHtml(q)}`;
-      btn.addEventListener('click', () => {
-        switchTab('tab-chat');
-        elements.chatInput.value = q;
-        handleSendMessage();
-      });
-      container.appendChild(btn);
-    });
+    renderQuickSuggestions(report.suggested_questions);
   }
 
   function scrollToBottom() {
-    elements.chatMessages.scrollTop = elements.chatMessages.scrollHeight;
+    // الجواب الطويل بيبلّش من أوله، مش من آخره
+    const last = elements.chatMessages.lastElementChild;
+    if (last) elements.chatMessages.scrollTop = Math.max(0, last.offsetTop - elements.chatMessages.offsetTop - 60);
   }
 
   function removeElementById(id) {
@@ -1238,18 +1026,30 @@
   // ==========================================
   // Sessions Management
   // ==========================================
+  function isChatEmpty() {
+    return document.querySelector('.chat-layout').classList.contains('is-empty');
+  }
+
+  function setChatEmpty(empty) {
+    document.querySelector('.chat-layout').classList.toggle('is-empty', empty);
+  }
+
+  function setSessionTitle(title) {
+    activeSessionTitle = title || 'محادثة جديدة';
+    elements.labelActiveSession.textContent = t(activeSessionTitle);
+  }
+
   async function loadSessions(shouldRenderActive = false) {
     if (!pyApi) return;
     try {
       sessions = await pyApi.get_sessions();
-      renderHistoryList(sessions);
-
-      if (shouldRenderActive && sessions.length > 0) {
-        const active = sessions.find(s => s.is_active) || sessions[0];
+      const active = sessions.find(s => s.id === activeSessionId) || sessions.find(s => s.is_active) || sessions[0];
+      if (active) setSessionTitle(active.title);
+      if (shouldRenderActive && active) {
         activeSessionId = active.id;
-        elements.labelActiveSession.textContent = `الجلسة الحالية: ${active.title}`;
         await renderSessionMessages(activeSessionId);
       }
+      renderHistoryList(sessions);
     } catch (e) {
       console.error('Error loading sessions:', e);
     }
@@ -1258,40 +1058,27 @@
   function renderHistoryList(sessionsList) {
     elements.historyList.innerHTML = '';
     if (!sessionsList || sessionsList.length === 0) {
-      elements.historyList.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 20px;">لا توجد محادثات سابقة</div>`;
+      elements.historyList.innerHTML = `<p class="history-empty">${escapeHtml(t('ما في محادثات سابقة.'))}</p>`;
       return;
     }
-
     sessionsList.forEach(s => {
-      const div = document.createElement('div');
-      div.className = `history-item ${s.id === activeSessionId ? 'active' : ''}`;
-      div.innerHTML = `
-        <div class="history-info">
-          <span class="hist-title">${escapeHtml(s.title || 'محادثة')}</span>
-          <span class="hist-meta">${s.created_at || ''} (${s.message_count} رسائل)</span>
-        </div>
-        <button class="btn-del-session" data-id="${s.id}" title="حذف هذه المحادثة">
-          <svg width="14" height="14"><use href="#icon-trash"></use></svg>
+      const row = document.createElement('div');
+      row.className = `history-item ${s.id === activeSessionId ? 'active' : ''}`;
+      row.innerHTML = `
+        <button type="button" class="history-info">
+          <span class="hist-title" dir="auto">${escapeHtml(t(s.title || 'محادثة جديدة'))}</span>
+          <span class="hist-meta">${escapeHtml(t('{date}، عدد الرسائل {n}', { date: s.created_at || '', n: s.message_count }))}</span>
         </button>
-      `;
-
-      div.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-del-session')) {
-          e.stopPropagation();
-          deleteSession(s.id);
-          return;
-        }
-        switchToSession(s.id, s.title);
-      });
-
-      elements.historyList.appendChild(div);
+        <button type="button" class="btn-icon" title="${escapeHtml(t('حذف المحادثة'))}" aria-label="${escapeHtml(t('حذف المحادثة'))}">${icon('icon-trash')}</button>`;
+      row.querySelector('.history-info').addEventListener('click', () => switchToSession(s.id));
+      row.querySelector('.btn-icon').addEventListener('click', () => deleteSession(s.id));
+      elements.historyList.appendChild(row);
     });
   }
 
-  async function switchToSession(sessionId, title) {
+  async function switchToSession(sessionId) {
     if (!pyApi) return;
     activeSessionId = sessionId;
-    if (title) elements.labelActiveSession.textContent = `الجلسة الحالية: ${title}`;
     toggleHistoryDrawer();
     await renderSessionMessages(sessionId);
     loadSessions(false);
@@ -1302,10 +1089,7 @@
     elements.chatMessages.innerHTML = '';
     try {
       const sess = await pyApi.switch_session(sessionId);
-      if (sess && sess.title) {
-        elements.labelActiveSession.textContent = `الجلسة الحالية: ${sess.title}`;
-      }
-
+      if (sess && sess.title) setSessionTitle(sess.title);
       if (sess && sess.messages && sess.messages.length > 0) {
         sess.messages.forEach(msg => {
           if (msg.sender === 'user') {
@@ -1324,15 +1108,13 @@
 
   function renderEmptyChatState() {
     if (!elements.chatMessages) return;
+    setChatEmpty(true);
     elements.chatMessages.innerHTML = `
-      <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; text-align: center; gap: 12px; color: var(--text-secondary);">
-        <svg width="48" height="48" style="color: var(--apple-blue); opacity: 0.8;"><use href="#icon-chat"></use></svg>
-        <div style="font-size: 16px; font-weight: 700; color: #fff;">أهلاً بك في المساعد الذكي للبيانات</div>
-        <div style="font-size: 13px; max-width: 440px; line-height: 1.6;">
-          محرك الذكاء الاصطناعي المحلي جاهز للإجابة على استفساراتك وتحليل قاعدة البيانات وإنشاء التقارير والرسوم بدقة عالية.
-        </div>
-      </div>
-    `;
+      <div class="empty-chat">
+        <strong>${escapeHtml(t('شو بدك تعرف من بياناتك؟'))}</strong>
+        <span>${escapeHtml(t('اسأل بكلامك، والجواب بينحسب من بياناتك على هذا الجهاز.'))}</span>
+      </div>`;
+    renderQuickSuggestions(homeQuestions);
   }
 
   async function createNewSession() {
@@ -1340,10 +1122,12 @@
     try {
       const sess = await pyApi.new_session();
       activeSessionId = sess.id;
-      elements.labelActiveSession.textContent = `الجلسة الحالية: ${sess.title || 'محادثة جديدة'}`;
+      setSessionTitle(sess.title);
       renderEmptyChatState();
       if (isHistoryOpen) toggleHistoryDrawer();
       await loadSessions(false);
+      switchTab('tab-chat');
+      elements.chatInput.focus();
     } catch (e) {
       console.error('Error creating new session:', e);
     }
@@ -1355,12 +1139,11 @@
       const res = await pyApi.delete_session(sessionId);
       if (res && res.sessions) {
         sessions = res.sessions;
-        renderHistoryList(sessions);
         if (activeSessionId === sessionId && res.active_session) {
           activeSessionId = res.active_session.id;
-          elements.labelActiveSession.textContent = `الجلسة الحالية: ${res.active_session.title}`;
           await renderSessionMessages(activeSessionId);
         }
+        renderHistoryList(sessions);
       }
     } catch (e) {
       console.error('Error deleting session:', e);
@@ -1370,9 +1153,9 @@
   async function clearAllSessions() {
     if (!pyApi) return;
     const confirmed = await showConfirmModal(
-      'مسح سجل المحادثات',
-      'هل أنت متأكد من مسح كافة سجلات المحادثات السابقة؟',
-      'مسح الكل',
+      t('مسح كل المحادثات؟'),
+      t('رح تنمسح كل المحادثات السابقة، وما بترجع.'),
+      t('مسح الكل'),
       true
     );
     if (!confirmed) return;
@@ -1380,10 +1163,10 @@
       const res = await pyApi.clear_all_sessions();
       if (res && res.active_session) {
         activeSessionId = res.active_session.id;
-        elements.labelActiveSession.textContent = `الجلسة الحالية: ${res.active_session.title}`;
+        setSessionTitle(res.active_session.title);
         renderEmptyChatState();
         renderHistoryList(res.sessions || []);
-        showToast('✅ تم مسح كافة سجلات المحادثات بنجاح.', 'success');
+        showToast(t('انمسحت كل المحادثات.'), 'success');
       }
     } catch (e) {
       console.error('Error clearing sessions:', e);
@@ -1397,128 +1180,141 @@
     if (!pyApi || typeof Chart === 'undefined') return;
     try {
       const data = await pyApi.get_charts_data();
-      for (const [id, chart] of [['title-chart-trend', data.sales_trend], ['title-chart-top', data.top_products], ['title-chart-categories', data.categories]]) {
-        const heading = document.getElementById(id);
-        if (heading) {
-          heading.dataset.store ??= heading.textContent;
-          heading.textContent = (chart && chart.title) || heading.dataset.store;
-        }
-      }
+      const titles = [
+        ['title-chart-trend', data.sales_trend, 'المبيعات كل شهر'],
+        ['title-chart-top', data.top_products, 'الأصناف الأكثر مبيعاً'],
+        ['title-chart-categories', data.categories, 'المبيعات حسب القسم']
+      ];
+      titles.forEach(([id, chart, fallback]) => {
+        document.getElementById(id).textContent = (chart && chart.title) || t(fallback);
+      });
       renderTrendChart(data.sales_trend);
       renderTopProductsChart(data.top_products);
       renderCategoriesChart(data.categories);
       await loadChartSuggestions();
       if (pyApi.get_period_comparison) {
-        const comp = await pyApi.get_period_comparison();
-        renderPeriodComparison(comp, currentCurrencySymbol);
+        renderPeriodComparison(await pyApi.get_period_comparison(), currentCurrencySymbol);
       }
     } catch (e) {
       console.error('Error loading charts data:', e);
     }
   }
 
+  const barLabels = {
+    id: 'barLabels',
+    afterDatasetsDraw(chart) {
+      if (!chart.options.plugins.valueLabels) return;
+      const { ctx } = chart;
+      const rtl = document.documentElement.dir === 'rtl';
+      ctx.save();
+      ctx.font = '600 12px Cairo, sans-serif';
+      ctx.fillStyle = cssColor('--ink');
+      ctx.textBaseline = 'middle';
+      ctx.direction = 'ltr';
+      ctx.textAlign = rtl ? 'right' : 'left';
+      chart.getDatasetMeta(0).data.forEach((bar, i) => {
+        ctx.fillText(formatNumber(chart.data.datasets[0].data[i]), bar.x + (rtl ? -7 : 7), bar.y);
+      });
+      ctx.restore();
+    }
+  };
+
+  function cssColor(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+
+  function formatNumber(value) {
+    return Number(value || 0).toLocaleString('en-US', { maximumFractionDigits: Math.abs(value) >= 1000 ? 0 : 2 });
+  }
+
+  function chartOptions(extra) {
+    Chart.defaults.font.family = 'Cairo, sans-serif';
+    Chart.defaults.font.size = 12;
+    Chart.defaults.color = cssColor('--ink-2');
+    const rtl = document.documentElement.dir === 'rtl';
+    return {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: matchMedia('(prefers-reduced-motion: reduce)').matches ? false : { duration: 350 },
+      ...extra,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          rtl,
+          textDirection: rtl ? 'rtl' : 'ltr',
+          backgroundColor: cssColor('--ink'),
+          titleColor: cssColor('--paper'),
+          bodyColor: cssColor('--paper'),
+          padding: 10,
+          cornerRadius: 6,
+          displayColors: false
+        },
+        ...(extra.plugins || {})
+      }
+    };
+  }
+
+  // أعمدة أفقية مرتبة: أسماء الأصناف بتنقرأ كاملة، والرقم مكتوب بآخر العمود
+  function drawBars(canvas, labels, values, name) {
+    const rtl = document.documentElement.dir === 'rtl';
+    return new Chart(canvas.getContext('2d'), {
+      type: 'bar',
+      data: { labels, datasets: [{ label: name, data: values, backgroundColor: cssColor('--c1'), borderRadius: 4, borderSkipped: 'start', maxBarThickness: 22, categoryPercentage: 0.72 }] },
+      plugins: [barLabels],
+      options: chartOptions({
+        indexAxis: 'y',
+        plugins: { valueLabels: true },
+        scales: {
+          x: { reverse: rtl, grace: '22%', display: false },
+          y: { position: rtl ? 'right' : 'left', grid: { display: false }, border: { color: cssColor('--rule-strong') }, ticks: { color: cssColor('--ink') } }
+        }
+      })
+    });
+  }
+
+  function drawLine(canvas, labels, values, name) {
+    return new Chart(canvas.getContext('2d'), {
+      type: 'line',
+      data: { labels: labels.map(l => String(l).replace(/[()]/g, '').split(/ (?=حتى|to day)/)), datasets: [{ label: name, data: values, borderColor: cssColor('--c1'), borderWidth: 2, tension: 0, pointRadius: 4, pointHoverRadius: 6, pointBackgroundColor: cssColor('--c1'), pointBorderColor: cssColor('--sheet'), pointBorderWidth: 2 }] },
+      options: chartOptions({
+        interaction: { mode: 'index', intersect: false },
+        scales: {
+          x: { grid: { display: false }, border: { color: cssColor('--rule-strong') }, ticks: { maxRotation: 0, autoSkipPadding: 12 } },
+          y: { beginAtZero: true, grid: { color: cssColor('--rule') }, border: { display: false }, ticks: { maxTicksLimit: 6, callback: v => formatNumber(v) } }
+        }
+      })
+    });
+  }
+
+  function drawShares(canvas, labels, values) {
+    const colors = ['--c1', '--c2', '--c3', '--c4', '--c5', '--c6'].map(cssColor);
+    const total = values.reduce((a, b) => a + Number(b || 0), 0) || 1;
+    const rtl = document.documentElement.dir === 'rtl';
+    return new Chart(canvas.getContext('2d'), {
+      type: 'doughnut',
+      data: { labels: labels.map((l, i) => `\u2068${l}\u2069 (${Math.round((values[i] / total) * 100)}%)`), datasets: [{ data: values, backgroundColor: colors, borderColor: cssColor('--sheet'), borderWidth: 2 }] },
+      options: chartOptions({
+        plugins: { legend: { position: rtl ? 'right' : 'left', rtl, textDirection: rtl ? 'rtl' : 'ltr', labels: { color: cssColor('--ink'), boxWidth: 12, boxHeight: 12, padding: 12 } } }
+      })
+    });
+  }
+
   function renderTrendChart(trend) {
     if (!elements.canvasTrend) return;
     if (charts.trend) charts.trend.destroy();
-
-    const ctx = elements.canvasTrend.getContext('2d');
-    charts.trend = new Chart(ctx, {
-      type: 'line',
-      data: {
-        labels: trend.labels || [],
-        datasets: [{
-          label: trend.title || `المبيعات (${currentCurrencySymbol || ''})`,
-          data: trend.data || [],
-          borderColor: '#0A84FF',
-          backgroundColor: 'rgba(10, 132, 255, 0.15)',
-          fill: true,
-          tension: 0.35,
-          borderWidth: 2.5,
-          pointBackgroundColor: '#0A84FF',
-          pointRadius: 4
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { display: false }
-        },
-        scales: {
-          x: {
-            grid: { color: 'rgba(255, 255, 255, 0.05)' },
-            ticks: { color: '#9FA4B2', font: { family: 'inherit', size: 11 } }
-          },
-          y: {
-            grid: { color: 'rgba(255, 255, 255, 0.05)' },
-            ticks: { color: '#9FA4B2', font: { family: 'inherit', size: 11 } }
-          }
-        }
-      }
-    });
+    charts.trend = drawLine(elements.canvasTrend, trend.labels || [], trend.data || [], trend.title || t('المبيعات'));
   }
 
   function renderTopProductsChart(top) {
     if (!elements.canvasTop) return;
     if (charts.top) charts.top.destroy();
-
-    const ctx = elements.canvasTop.getContext('2d');
-    charts.top = new Chart(ctx, {
-      type: 'bar',
-      data: {
-        labels: top.labels || [],
-        datasets: [{
-          label: top.title || 'القطع المباعة',
-          data: top.data || [],
-          backgroundColor: '#30D158',
-          borderRadius: 6
-        }]
-      },
-      options: {
-        indexAxis: 'y',
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: { legend: { display: false } },
-        scales: {
-          x: {
-            grid: { color: 'rgba(255, 255, 255, 0.05)' },
-            ticks: { color: '#9FA4B2', font: { size: 10 } }
-          },
-          y: {
-            grid: { display: false },
-            ticks: { color: '#F5F5F7', font: { size: 10 } }
-          }
-        }
-      }
-    });
+    charts.top = drawBars(elements.canvasTop, top.labels || [], top.data || [], top.title || t('القطع المباعة'));
   }
 
   function renderCategoriesChart(cats) {
     if (!elements.canvasCategories) return;
     if (charts.categories) charts.categories.destroy();
-
-    const ctx = elements.canvasCategories.getContext('2d');
-    charts.categories = new Chart(ctx, {
-      type: 'doughnut',
-      data: {
-        labels: cats.labels || [],
-        datasets: [{
-          data: cats.data || [],
-          backgroundColor: ['#0A84FF', '#30D158', '#FF9F0A', '#BF5AF2', '#64D2FF', '#FF453A', '#8E8E93'],
-          borderWidth: 0
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: {
-            position: 'bottom',
-            labels: { color: '#9FA4B2', font: { size: 11 } }
-          }
-        }
-      }
-    });
+    charts.categories = drawBars(elements.canvasCategories, cats.labels || [], cats.data || [], cats.title || t('المبيعات'));
   }
 
   // ==========================================
@@ -1528,191 +1324,87 @@
     if (!pyApi) return;
     const prompt = (promptText || (elements.inputChartPrompt ? elements.inputChartPrompt.value : '')).trim();
     if (!prompt) {
-      showToast('يرجى كتابة ما تود رسمه أو مقارنته أولاً.', 'warning');
+      showToast(t('اكتب شو بدك ترسم أول.'), 'warning');
       return;
     }
-
-    if (elements.btnGenerateCustomChart) {
-      elements.btnGenerateCustomChart.disabled = true;
-      elements.btnGenerateCustomChart.innerHTML = `<span>جاري التوليد بالذكاء الاصطناعي...</span>`;
-    }
-
+    elements.btnGenerateCustomChart.disabled = true;
+    elements.btnGenerateCustomChart.textContent = t('لحظة...');
     try {
       const res = await pyApi.generate_custom_chart(prompt);
       if (res && res.success) {
-        if (elements.aiCustomChartContainer) elements.aiCustomChartContainer.classList.remove('hidden');
-        if (elements.aiCustomChartTitle) elements.aiCustomChartTitle.textContent = res.title || prompt;
-        if (elements.aiCustomChartSummary) elements.aiCustomChartSummary.textContent = `💡 ${res.summary || ''}`;
-
+        elements.aiCustomChartContainer.classList.remove('hidden');
+        elements.aiCustomChartTitle.textContent = res.title || prompt;
+        elements.aiCustomChartSummary.textContent = plain(res.summary);
+        lastCustomChart = res;
         renderCustomChart(res);
-        if (res.suggested_charts && res.suggested_charts.length > 0) {
-          renderChartDynamicSuggestions(res.suggested_charts);
-        }
-        if (elements.aiCustomChartContainer) {
-          elements.aiCustomChartContainer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
+        renderChartDynamicSuggestions(res.suggested_charts);
+        elements.aiCustomChartContainer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       } else {
-        showToast(`❌ ${res.error || 'تعذر توليد الرسم البياني لهذا الطلب'}`, 'error');
+        showToast(res.error || t('ما قدرت أرسم هذا الطلب.'), 'error');
       }
     } catch (e) {
-      showToast(`❌ خطأ أثناء توليد الرسم: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
     } finally {
-      if (elements.btnGenerateCustomChart) {
-        elements.btnGenerateCustomChart.disabled = false;
-        elements.btnGenerateCustomChart.innerHTML = `
-          <svg width="14" height="14"><use href="#icon-chart"></use></svg>
-          <span>توليد وتحديث الرسم</span>
-        `;
-      }
+      elements.btnGenerateCustomChart.disabled = false;
+      elements.btnGenerateCustomChart.textContent = t('ارسم');
     }
   }
 
   function renderCustomChart(cfg) {
     if (!elements.canvasCustomChart) return;
     if (charts.custom) charts.custom.destroy();
-
-    const ctx = elements.canvasCustomChart.getContext('2d');
-    const isPieOrDoughnut = cfg.chart_type === 'doughnut' || cfg.chart_type === 'pie';
-
-    charts.custom = new Chart(ctx, {
-      type: cfg.chart_type || 'bar',
-      data: {
-        labels: cfg.labels || [],
-        datasets: [{
-          label: cfg.metric_name || 'القيمة',
-          data: cfg.values || [],
-          backgroundColor: cfg.backgroundColors || 'rgba(56, 189, 248, 0.75)',
-          borderColor: cfg.borderColors || '#38bdf8',
-          borderWidth: 1.5,
-          borderRadius: isPieOrDoughnut ? 0 : 6,
-          fill: cfg.chart_type === 'line' ? false : true
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: {
-            display: isPieOrDoughnut,
-            position: 'bottom',
-            labels: { color: '#9FA4B2', font: { size: 11 } }
-          },
-          tooltip: {
-            backgroundColor: 'rgba(15, 23, 42, 0.9)',
-            borderColor: 'rgba(255, 255, 255, 0.1)',
-            borderWidth: 1,
-            titleColor: '#ffffff',
-            bodyColor: '#38bdf8'
-          }
-        },
-        scales: isPieOrDoughnut ? {} : {
-          x: {
-            grid: { display: false },
-            ticks: { color: '#9FA4B2', font: { size: 11 } }
-          },
-          y: {
-            grid: { color: 'rgba(255, 255, 255, 0.05)' },
-            ticks: { color: '#9FA4B2', font: { size: 11 } }
-          }
-        }
-      }
-    });
+    const labels = cfg.labels || [];
+    const values = cfg.values || [];
+    const isShare = cfg.chart_type === 'doughnut' || cfg.chart_type === 'pie';
+    const overTime = labels.length > 2 && labels.every(l => /^\d{4}([-/]\d{1,2}){0,2}( |$)/.test(String(l)));
+    const name = cfg.metric_name || t('القيمة');
+    elements.canvasCustomChart.parentElement.classList.toggle('is-share', isShare && !overTime && labels.length <= 6);
+    charts.custom = cfg.chart_type === 'line' || overTime ? drawLine(elements.canvasCustomChart, labels, values, name)
+      : isShare && labels.length <= 6 ? drawShares(elements.canvasCustomChart, labels, values)
+        : drawBars(elements.canvasCustomChart, labels, values, name);
   }
 
   async function exportChartToImage(canvasElement, chartTitle = 'chart') {
-    if (!canvasElement) {
-      showToast('الرسم البياني غير متوفر حالياً لحفظه.', 'warning');
-      return;
-    }
     try {
-      const origWidth = canvasElement.width || canvasElement.clientWidth || 800;
-      const origHeight = canvasElement.height || canvasElement.clientHeight || 450;
-      
-      const offscreen = document.createElement('canvas');
-      const scale = 2; // High-res retina 2x export
-      const headerHeight = 70;
-      const pad = 24;
-      
-      offscreen.width = (origWidth + pad * 2) * scale;
-      offscreen.height = (origHeight + headerHeight + pad * 2) * scale;
-      
-      const ctx = offscreen.getContext('2d');
+      const box = canvasElement.getBoundingClientRect();
+      const [pad, head, scale] = [24, 64, 2];
+      const [totalW, totalH] = [box.width + pad * 2, box.height + head + pad];
+      const image = document.createElement('canvas');
+      image.width = totalW * scale;
+      image.height = totalH * scale;
+      const ctx = image.getContext('2d');
       ctx.scale(scale, scale);
-      
-      const totalW = origWidth + pad * 2;
-      const totalH = origHeight + headerHeight + pad * 2;
-      
-      // Modern Apple dark background
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = cssColor('--sheet');
       ctx.fillRect(0, 0, totalW, totalH);
-      
-      // Top elegant accent line
-      const grad = ctx.createLinearGradient(0, 0, totalW, 0);
-      grad.addColorStop(0, '#0A84FF');
-      grad.addColorStop(0.5, '#5E5CE6');
-      grad.addColorStop(1, '#30D158');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, totalW, 4);
-      
-      // System Watermark (Left-aligned) — measure width first to prevent overlap
-      const watermarkText = (currentBranding && currentBranding.watermark_text)
-        ? currentBranding.watermark_text
-        : 'AI Store Manager | مساعد المدير الذكي';
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '12px Cairo, "Segoe UI", sans-serif';
-      ctx.textAlign = 'left';
-      const watermarkW = ctx.measureText(watermarkText).width;
-      ctx.fillText(watermarkText, pad, 38);
 
-      // Chart Title (Right-aligned for Arabic RTL) — safely truncated within remaining space
-      ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 16px Cairo, "Segoe UI", sans-serif';
-      ctx.textAlign = 'right';
-      const maxTitleWidth = Math.max(120, totalW - pad * 2 - watermarkW - 24);
-      let safeTitle = String(chartTitle || 'رسم بياني');
-      if (ctx.measureText(safeTitle).width > maxTitleWidth) {
-        while (safeTitle.length > 3 && ctx.measureText(safeTitle + '...').width > maxTitleWidth) {
-          safeTitle = safeTitle.slice(0, -1);
-        }
-        safeTitle = safeTitle + '...';
-      }
-      ctx.fillText(safeTitle, totalW - pad, 38);
-      
-      // Subtle separator line
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(pad, 54);
-      ctx.lineTo(totalW - pad, 54);
-      ctx.stroke();
-      
-      // Draw Chart
-      ctx.drawImage(canvasElement, pad, headerHeight);
-      
-      const safeName = String(chartTitle || 'chart').replace(/[/\\?%*:|"<>]/g, '_').trim() || 'chart';
-      const dataUrl = offscreen.toDataURL('image/png');
+      // العنوان بجهة بداية اللغة، واسم الشركة بالجهة الثانية
+      const rtl = document.documentElement.dir === 'rtl';
+      const write = (text, atStart, font, color) => {
+        ctx.font = font;
+        ctx.fillStyle = color;
+        ctx.direction = rtl ? 'rtl' : 'ltr';
+        ctx.textAlign = atStart ? 'start' : 'end';
+        ctx.fillText(text, atStart === rtl ? totalW - pad : pad, 36);
+        return ctx.measureText(text).width;
+      };
+      const mark = (currentBranding && currentBranding.watermark_text) || 'Store AI';
+      const markWidth = write(mark, false, '12px Cairo, sans-serif', cssColor('--ink-2'));
+      let title = String(chartTitle);
+      ctx.font = 'bold 16px Cairo, sans-serif';
+      while (title.length > 4 && ctx.measureText(title).width > totalW - pad * 3 - markWidth) title = `${title.slice(0, -2)}…`;
+      write(title, true, 'bold 16px Cairo, sans-serif', cssColor('--ink'));
+      ctx.fillStyle = cssColor('--pine');
+      ctx.fillRect(pad, 48, totalW - pad * 2, 1);
+      ctx.fillRect(pad, 51, totalW - pad * 2, 1);
+      ctx.drawImage(canvasElement, pad, head, box.width, box.height);
 
-      // فتح نافذة اختيار مكان الحفظ للمستخدم مباشرة (Save As Dialog)
-      if (pyApi && pyApi.save_chart_image) {
-        const res = await pyApi.save_chart_image(dataUrl, safeName);
-        if (res && res.success) {
-          showToast(`✅ ${res.message}`, 'success');
-        } else if (res && res.cancelled) {
-          return;
-        } else if (res && res.error) {
-          showToast(`❌ ${res.error}`, 'error');
-        }
-      } else {
-        const a = document.createElement('a');
-        a.download = `${safeName}.png`;
-        a.href = dataUrl;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }
+      const name = String(chartTitle).replace(/[/\\?%*:|"<>]/g, '_').trim() || 'chart';
+      const res = await pyApi.save_chart_image(image.toDataURL('image/png'), name);
+      if (res && res.success) showToast(res.message, 'success');
+      else if (res && res.error) showToast(res.error, 'error');
     } catch (err) {
       console.error('Error exporting chart image:', err);
-      showToast('تعذر حفظ صورة الرسم: ' + err, 'error');
+      showToast(t('صار خطأ: {error}', { error: err }), 'error');
     }
   }
 
@@ -1736,13 +1428,11 @@
     elements.chartSuggestionsContainer.innerHTML = '';
     suggestions.forEach(prompt => {
       const btn = document.createElement('button');
-      btn.className = 'chart-preset-pill dynamic-ai-pill';
-      btn.setAttribute('data-prompt', prompt);
-      btn.innerHTML = `✨ ${escapeHtml(prompt)}`;
+      btn.type = 'button';
+      btn.className = 'chart-preset-pill';
+      btn.textContent = prompt;
       btn.addEventListener('click', () => {
-        if (elements.inputChartPrompt) {
-          elements.inputChartPrompt.value = prompt;
-        }
+        elements.inputChartPrompt.value = prompt;
         handleGenerateCustomChart(prompt);
       });
       elements.chartSuggestionsContainer.appendChild(btn);
@@ -1771,14 +1461,13 @@
         currentLowStockData.forEach(it => {
           currentPoQtyMap[`${it.product_code || ''}::${it.product_name || ''}::${it.branch_name || ''}`] ??= 0;
         });
-        if (elements.poSummaryPill) {
-          const costPart = poRes.has_cost_data
-            ? ` • التكلفة التقديرية: ${poRes.estimated_total_cost === '••••' ? '••••' : Number(poRes.estimated_total_cost || 0).toLocaleString()}`
-            : '';
-          elements.poSummaryPill.textContent = `أمر الشراء (${days} يوم): ${poRes.total_units_to_order || 0} وحدة (${poRes.total_items || 0} صنف)${costPart}`;
-        }
+        const known = poRes.has_cost_data && poRes.estimated_total_cost !== '••••';
+        const numbers = { items: poRes.total_items || 0, units: formatNumber(poRes.total_units_to_order), cost: `${formatNumber(poRes.estimated_total_cost)} ${currentCurrencySymbol}`.trim() };
+        elements.poSummaryPill.textContent = known
+          ? t('لازم تطلب {units} قطعة من {items} صنف، بتكلفة تقريباً {cost}', numbers)
+          : t('لازم تطلب {units} قطعة من {items} صنف', numbers);
       }
-      renderLowStockTable(currentLowStockData);
+      filterLowStock(elements.lowStockSearch.value);
     } catch (e) {
       console.error('Error loading low stock:', e);
     }
@@ -1787,7 +1476,9 @@
   function renderLowStockTable(items) {
     elements.tbodyLowStock.innerHTML = '';
     if (!items || items.length === 0) {
-      elements.tbodyLowStock.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--apple-green); padding: 30px;">✅ لا توجد أصناف وصلت لحد النفاد حالياً، جميع الأرصدة فوق مستوى الأمان.</td></tr>`;
+      const searching = currentLowStockData.length > 0;
+      elements.tbodyLowStock.innerHTML = `<tr><td colspan="8" class="cell-empty">${escapeHtml(searching
+        ? t('ما في صنف بهذا الاسم بين النواقص.') : t('ما في نواقص: كل الأصناف فوق حد الأمان.'))}</td></tr>`;
       return;
     }
 
@@ -1798,39 +1489,31 @@
       const isOut = qtyVal <= 0;
       const poKey = `${it.product_code || ''}::${it.product_name || ''}::${it.branch_name || ''}`;
       const orderQty = currentPoQtyMap[poKey] ?? it.needed_units ?? Math.max(1, minVal * 2 - qtyVal);
-      const statusText = isOut ? 'نفد تماماً' : 'أوشك على النفاد';
-      const badgeClass = isOut ? 'badge-stock-out' : 'badge-stock-critical';
 
-      // Urgency badge calculation & styling
       const estDays = it.estimated_days ?? (isOut ? 0 : null);
-      const urgencyBadge = it.urgency_badge || (isOut ? 'نفد بالكامل (0 يوم)' : 'لا توجد بيانات سحب');
-      let urgencyStyle = 'background: rgba(255, 69, 58, 0.15); color: #ff453a; border: 1px solid rgba(255, 69, 58, 0.3);';
-      if (!isOut && estDays > 7) {
-        urgencyStyle = 'background: rgba(94, 92, 230, 0.15); color: #af52de; border: 1px solid rgba(94, 92, 230, 0.3);';
+      let urgencyClass = 'tag-out';
+      if (!isOut && estDays === null) {
+        urgencyClass = '';
+      } else if (!isOut && estDays > 7) {
+        urgencyClass = 'tag-fine';
       } else if (!isOut && estDays > 3) {
-        urgencyStyle = 'background: rgba(255, 159, 10, 0.15); color: #ff9f0a; border: 1px solid rgba(255, 159, 10, 0.3);';
-      } else if (estDays === null) {
-        urgencyStyle = 'background: rgba(142, 142, 147, 0.15); color: #9FA4B2; border: 1px solid rgba(142, 142, 147, 0.3);';
+        urgencyClass = 'tag-soon';
       }
+      const urgencyText = isOut ? '-' : plain(it.urgency_badge) || t('لا توجد بيانات سحب');
 
       const costDisplay = it.cost_price === '••••'
         ? '••••'
-        : (it.cost_price !== undefined && it.cost_price !== null ? `${it.cost_price} ${currentCurrencySymbol}`.trim() : '-');
+        : (it.cost_price !== undefined && it.cost_price !== null ? `${formatNumber(it.cost_price)} ${currentCurrencySymbol}`.trim() : '-');
 
       tr.innerHTML = `
-        <td><span class="${badgeClass}">${statusText}</span></td>
-        <td style="font-weight: 600;">${escapeHtml(it.name || it.item_name || it.product_name || '-')}<div style="font-size: 11px; font-weight: 400; color: var(--text-secondary);">${escapeHtml(it.branch_name || '')}</div></td>
-        <td style="color: var(--text-secondary);">${escapeHtml(it.category || it.category_name || it.dept || '-')}</td>
-        <td style="font-weight: 700; color: ${isOut ? 'var(--apple-red)' : 'var(--apple-orange)'};">${qtyVal}</td>
-        <td>
-          <span style="display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; ${urgencyStyle}">
-            ${escapeHtml(urgencyBadge)}
-          </span>
-        </td>
-        <td>${minVal}</td>
-        <td style="color: #60a5fa; font-weight: 600;">${orderQty > 0 ? `+${orderQty} قطعة` : 'لا يلزم'}</td>
-        <td>${escapeHtml(costDisplay)}</td>
-      `;
+        <td><span class="tag ${isOut ? 'tag-out' : 'tag-soon'}">${escapeHtml(isOut ? t('خلص') : t('قرّب يخلص'))}</span></td>
+        <td><div class="cell-strong"><bdi>${escapeHtml(it.name || it.item_name || it.product_name || '-')}</bdi></div><div class="cell-sub"><bdi>${escapeHtml(it.branch_name || '')}</bdi></div></td>
+        <td><bdi>${escapeHtml(it.category || it.category_name || it.dept || '-')}</bdi></td>
+        <td class="num cell-strong">${formatNumber(qtyVal)}</td>
+        <td>${isOut ? '-' : `<span class="tag ${urgencyClass}">${escapeHtml(urgencyText)}</span>`}</td>
+        <td class="num">${formatNumber(minVal)}</td>
+        <td class="num cell-strong">${orderQty > 0 ? formatNumber(orderQty) : '-'}</td>
+        <td class="num"><bdi>${escapeHtml(costDisplay)}</bdi></td>`;
       elements.tbodyLowStock.appendChild(tr);
     });
   }
@@ -1853,19 +1536,23 @@
 
   async function exportLowStockToExcel() {
     if (!pyApi || currentLowStockData.length === 0) return;
-    const headers = ['الحالة', 'اسم الصنف', 'الفرع', 'القسم', 'الرصيد المتبقي', 'معدل النفاد والمدة التقديرية', 'حد الأمان', 'العجز التقديري', 'سعر التكلفة'];
-    const rows = currentLowStockData.map(it => [
-      it.deficit_type || (it.quantity <= 0 ? 'نفد تماماً' : 'أوشك على النفاد'),
-      it.name || it.item_name || it.product_name || '',
-      it.branch_name || '',
-      it.category || it.category_name || it.dept || '',
-      it.current_stock || it.quantity || it.qty || 0,
-      it.urgency_badge || '-',
-      it.safety_limit || it.min_reorder_level || it.min_limit || 10,
-      it.needed_units || Math.max(0, (it.min_reorder_level || 5) - (it.quantity || 0)),
-      it.cost_price || ''
-    ]);
-    exportReportToExcel('كشف_النواقص_وإعادة_التوريد', headers, rows);
+    const headers = ['الحالة', 'الصنف', 'الفرع', 'القسم', 'الرصيد', 'متى بيخلص', 'حد الأمان', 'اطلب', 'سعر التكلفة'].map(h => t(h));
+    const rows = currentLowStockData.map(it => {
+      const qty = it.current_stock || it.quantity || it.qty || 0;
+      const least = it.safety_limit || it.min_reorder_level || it.min_limit || 5;
+      return [
+        qty <= 0 ? t('خلص') : t('قرّب يخلص'),
+        it.name || it.item_name || it.product_name || '',
+        it.branch_name || '',
+        it.category || it.category_name || it.dept || '',
+        qty,
+        plain(it.urgency_badge) || '-',
+        least,
+        currentPoQtyMap[`${it.product_code || ''}::${it.product_name || ''}::${it.branch_name || ''}`] ?? it.needed_units ?? Math.max(0, least - qty),
+        it.cost_price || ''
+      ];
+    });
+    exportReportToExcel(t('كشف النواقص'), headers, rows);
   }
 
   // ==========================================
@@ -1877,7 +1564,7 @@
       const tables = await pyApi.get_explorer_tables();
       elements.selectExplorerTable.innerHTML = '';
       if (!tables || tables.length === 0) {
-        elements.selectExplorerTable.innerHTML = `<option value="">لا توجد جداول</option>`;
+        elements.selectExplorerTable.innerHTML = `<option value="">${escapeHtml(t('ما في جداول'))}</option>`;
         return;
       }
       tables.forEach(tbl => {
@@ -1908,7 +1595,7 @@
         totalTableRows: totalTableRows
       };
       if (elements.badgeTableRows) {
-        elements.badgeTableRows.textContent = `${totalTableRows} صف (معروض ${currentExplorerData.rows.length})`;
+        elements.badgeTableRows.textContent = t('عدد السطور {n}', { n: formatNumber(totalTableRows) });
       }
       renderExplorerTable(res.columns || [], res.rows || []);
       updateExplorerPagination(totalTableRows, safeOffset, limit);
@@ -1920,43 +1607,20 @@
   function updateExplorerPagination(totalRows, offset, limit) {
     const totalPages = Math.max(1, Math.ceil((totalRows || 0) / (limit || 100)));
     const currentPage = Math.min(totalPages, Math.floor((offset || 0) / (limit || 100)) + 1);
-    if (elements.explorerPageInfo) {
-      elements.explorerPageInfo.textContent = `صفحة ${currentPage} من ${totalPages}`;
-    }
-    if (elements.btnExplorerPrev) {
-      elements.btnExplorerPrev.disabled = (offset || 0) <= 0;
-    }
-    if (elements.btnExplorerNext) {
-      elements.btnExplorerNext.disabled = ((offset || 0) + (limit || 100)) >= (totalRows || 0);
-    }
+    elements.explorerPageInfo.textContent = t('صفحة {page} من {pages}', { page: currentPage, pages: totalPages });
+    elements.btnExplorerPrev.disabled = (offset || 0) <= 0;
+    elements.btnExplorerNext.disabled = ((offset || 0) + (limit || 100)) >= (totalRows || 0);
   }
 
   function renderExplorerTable(columns, rows) {
-    elements.theadExplorer.innerHTML = '';
-    elements.tbodyExplorer.innerHTML = '';
-
     if (!columns || columns.length === 0) {
-      elements.tbodyExplorer.innerHTML = `<tr><td style="text-align: center; color: var(--text-muted); padding: 20px;">الجدول فارغ أو لا يحتوي على أعمدة</td></tr>`;
+      elements.theadExplorer.innerHTML = '';
+      elements.tbodyExplorer.innerHTML = `<tr><td class="cell-empty">${escapeHtml(t('الجدول فاضي.'))}</td></tr>`;
       return;
     }
-
-    const trHead = document.createElement('tr');
-    columns.forEach(col => {
-      const th = document.createElement('th');
-      th.textContent = col;
-      trHead.appendChild(th);
-    });
-    elements.theadExplorer.appendChild(trHead);
-
-    rows.forEach(row => {
-      const tr = document.createElement('tr');
-      row.forEach(val => {
-        const td = document.createElement('td');
-        td.textContent = val;
-        tr.appendChild(td);
-      });
-      elements.tbodyExplorer.appendChild(tr);
-    });
+    const num = numericColumns(columns, rows).map(n => (n ? ' class="num"' : ''));
+    elements.theadExplorer.innerHTML = `<tr>${columns.map((c, i) => `<th${num[i]}><bdi>${escapeHtml(c)}</bdi></th>`).join('')}</tr>`;
+    elements.tbodyExplorer.innerHTML = rows.map(row => `<tr>${row.map((v, i) => `<td${num[i]}><bdi>${escapeHtml(v)}</bdi></td>`).join('')}</tr>`).join('');
   }
 
   async function exportExplorerTableToExcel() {
@@ -1966,12 +1630,12 @@
         ? await pyApi.export_explorer_excel(currentExplorerData.table)
         : await pyApi.export_excel(currentExplorerData.table, currentExplorerData.headers, currentExplorerData.rows);
       if (res && res.success) {
-        showToast(`✅ ${res.message}`, 'success');
+        showToast(res.message, 'success');
       } else {
-        showToast(`❌ ${res?.error || 'حدث خطأ أثناء تصدير الجدول'}`, 'error');
+        showToast(res?.error || t('ما قدرت أصدّر الملف.'), 'error');
       }
     } catch (e) {
-      showToast(`❌ خطأ: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
     }
   }
 
@@ -1983,26 +1647,26 @@
     try {
       const res = await pyApi.export_excel(title, headers, rows);
       if (res && res.success) {
-        showToast(`✅ ${res.message}`, 'success');
+        showToast(res.message, 'success');
       } else {
-        showToast(`❌ ${res.error || 'حدث خطأ أثناء تصدير الملف'}`, 'error');
+        showToast(res?.error || t('ما قدرت أصدّر الملف.'), 'error');
       }
     } catch (e) {
-      showToast(`❌ خطأ: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
     }
   }
 
-  async function exportReportToPdf(title, headers, rows, summary = '') {
+  async function exportReportToPdf(title, headers, rows, summary = '', lang = '') {
     if (!pyApi || typeof pyApi.export_pdf !== 'function') return;
     try {
-      const res = await pyApi.export_pdf(title, headers || [], rows || [], summary || '');
+      const res = await pyApi.export_pdf(title, headers || [], rows || [], summary || '', lang);
       if (res && res.success) {
-        showToast(`📄 ${res.message}`, 'success');
+        showToast(res.message, 'success');
       } else {
-        showToast(`❌ ${res?.error || 'تعذر تصدير ملف PDF'}`, 'error');
+        showToast(res?.error || t('ما قدرت أصدّر الملف.'), 'error');
       }
     } catch (e) {
-      showToast(`❌ خطأ أثناء تصدير PDF: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
     }
   }
 
@@ -2048,6 +1712,7 @@
     } catch (e) {
       console.error('Error saving shortcuts config:', e);
     }
+    saveUiSettings({ shortcuts: cfg });
   }
 
   function formatShortcutHtml(binding) {
@@ -2065,20 +1730,10 @@
   function updateShortcutsUI() {
     const cfg = loadShortcutsConfig();
     const toggle = document.getElementById('toggle-shortcuts-enabled');
-    const label = document.getElementById('label-shortcuts-status');
     if (toggle) toggle.checked = !!cfg.enabled;
-    if (label) {
-      label.textContent = cfg.enabled ? 'مفعلة' : 'معطلة';
-      label.style.color = cfg.enabled ? 'var(--apple-green)' : 'var(--text-tertiary)';
-    }
-
-    if (cfg.bindings) {
-      for (const [action, binding] of Object.entries(cfg.bindings)) {
-        const badge = document.getElementById(`badge-key-${action}`);
-        if (badge) {
-          badge.innerHTML = formatShortcutHtml(binding);
-        }
-      }
+    for (const [action, binding] of Object.entries(cfg.bindings || {})) {
+      const badge = document.getElementById(`badge-key-${action}`);
+      if (badge) badge.innerHTML = formatShortcutHtml(binding);
     }
   }
 
@@ -2091,14 +1746,14 @@
     recordingAbortController = new AbortController();
     const { signal } = recordingAbortController;
 
-    btnElement.textContent = 'اضغط الزرين الآن... (Esc للإلغاء)';
+    btnElement.textContent = t('اضغط الأزرار الجديدة، أو Esc للإلغاء');
     btnElement.classList.add('recording');
 
     const finish = () => {
       if (recordingAbortController) {
         recordingAbortController.abort();
       }
-      btnElement.textContent = 'تغيير';
+      btnElement.textContent = t('تغيير');
       btnElement.classList.remove('recording');
       activeRecordingAction = null;
       recordingAbortController = null;
@@ -2144,7 +1799,7 @@
           && String(b.key || '').toLowerCase() === newBinding.key;
       });
       if (conflictAction) {
-        showToast('⚠️ هذا الاختصار مستخدم بالفعل لإجراء آخر، يرجى اختيار مفاتيح مختلفة.', 'warning');
+        showToast(t('هذا الاختصار مستخدم لإشي ثاني. اختر أزرار ثانية.'), 'warning');
         finish();
         return;
       }
@@ -2186,7 +1841,7 @@
       btnReset.addEventListener('click', () => {
         saveShortcutsConfig(JSON.parse(JSON.stringify(DEFAULT_SHORTCUTS)));
         updateShortcutsUI();
-        showToast('✅ تم استعادة اختصارات لوحة المفاتيح الافتراضية بنجاح.', 'success');
+        showToast(t('رجعت الاختصارات الأصلية.'), 'success');
       });
     }
 
@@ -2277,12 +1932,10 @@
       }
     }
 
-    // إظهار زر الإغلاق (X) وزر الإلغاء فقط عند الدخول الاختياري، وإخفاؤهما إجبارياً في التشغيل الأول
+    // أول تشغيل: ما في إشي يرجعله قبل ما يربط بيانات، فما في زر إغلاق
     if (elements.btnCloseWizard) {
-      elements.btnCloseWizard.style.display = isWizardFirstRun ? 'none' : 'flex';
-    }
-    if (elements.btnCancelWizard) {
-      elements.btnCancelWizard.style.display = isWizardFirstRun ? 'none' : 'inline-flex';
+      elements.btnCloseWizard.style.display = isWizardFirstRun ? 'none' : '';
+    if (isWizardFirstRun) openSettingsPane('settings-data');
     }
 
     elements.wizardModal.classList.add('open');
@@ -2294,7 +1947,7 @@
       recordingAbortController = null;
       activeRecordingAction = null;
       document.querySelectorAll('.btn-change-shortcut.recording').forEach(b => {
-        b.textContent = 'تغيير';
+        b.textContent = t('تغيير');
         b.classList.remove('recording');
       });
     }
@@ -2339,21 +1992,21 @@
     const statusEl = elements.wizardConnStatus;
     if (['excel', 'csv', 'sqlite'].includes(srcType) && !filePath) {
       if (statusEl) {
-        statusEl.textContent = '⚠️ يرجى اختيار مسار الملف أولاً.';
+        statusEl.textContent = t('اختر الملف أول.');
         statusEl.className = 'wizard-conn-status status-err';
       }
       return;
     }
     if (['sqlserver', 'postgres', 'mysql'].includes(srcType) && !cloudConfig?.database) {
       if (statusEl) {
-        statusEl.textContent = '⚠️ يرجى إدخال اسم قاعدة البيانات أولاً.';
+        statusEl.textContent = t('اكتب اسم قاعدة البيانات أول.');
         statusEl.className = 'wizard-conn-status status-err';
       }
       return;
     }
 
     if (statusEl) {
-      statusEl.textContent = '⏳ جاري اختبار الاتصال بدون تعديل بياناتك الحالية...';
+      statusEl.textContent = t('بفحص الاتصال...');
       statusEl.className = 'wizard-conn-status';
     }
     if (elements.btnWizardTestConn) elements.btnWizardTestConn.disabled = true;
@@ -2362,18 +2015,18 @@
       const res = await pyApi.test_data_connection(srcType, filePath, cloudConfig);
       if (res && res.success) {
         if (statusEl) {
-          statusEl.textContent = `🟢 ${res.message}`;
+          statusEl.textContent = res.message;
           statusEl.className = 'wizard-conn-status status-ok';
         }
       } else {
         if (statusEl) {
-          statusEl.textContent = `🔴 ${res?.error || 'فشل الاتصال بالمصدر المحدد'}`;
+          statusEl.textContent = res?.error || t('ما قدرت أربط هذا المصدر.');
           statusEl.className = 'wizard-conn-status status-err';
         }
       }
     } catch (e) {
       if (statusEl) {
-        statusEl.textContent = `🔴 خطأ: ${e}`;
+        statusEl.textContent = t('صار خطأ: {error}', { error: e });
         statusEl.className = 'wizard-conn-status status-err';
       }
     } finally {
@@ -2384,19 +2037,19 @@
   async function handleLoadDemoData() {
     if (!pyApi) return;
     closeSetupWizard();
-    showAnalyzingOverlay('جاري تحميل متجر العرض النموذجي (Demo)...', 'يقوم النموذج بفحص بيانات المتجر وتكييف الواجهة وبناء مؤشرات الأداء تلقائياً');
+    showAnalyzingOverlay(t('بفتح البيانات النموذجية...'), t('الذكاء الاصطناعي بيتعرّف على الجداول. ممكن ياخذ دقيقة.'));
     try {
       const res = await pyApi.load_demo_data();
       if (res && res.success) {
         isWizardFirstRun = false;
         await refreshAllData();
-        showToast('✅ تم تحميل بيانات المتجر النموذجي بنجاح.', 'success');
+        showToast(t('البيانات النموذجية جاهزة.'), 'success');
       } else {
-        showToast(`❌ ${res.error || 'فشل تحميل بيانات المتجر النموذجي'}`, 'error');
+        showToast(res?.error || t('ما قدرت أفتح البيانات النموذجية.'), 'error');
         if (isWizardFirstRun) openSetupWizard(true);
       }
     } catch (e) {
-      showToast(`❌ خطأ: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
       if (isWizardFirstRun) openSetupWizard(true);
     } finally {
       hideAnalyzingOverlay();
@@ -2424,13 +2077,13 @@
     elements.importReport.classList.toggle('hidden', tables.length === 0);
     const options = (selected) => report.roles
       .map(r => `<option value="${escapeHtml(r.id)}" ${r.id === selected ? 'selected' : ''}>${escapeHtml(r.label)}</option>`).join('');
-    elements.importReportBody.innerHTML = tables.map(t => `
+    elements.importReportBody.innerHTML = tables.map(tb => `
       <div class="import-table">
-        <div class="import-table-title">${escapeHtml(t.name.replace(/_/g, ' '))} <span>${escapeHtml(t.kind_label)} · ${Number(t.rows).toLocaleString()} سطر${t.source ? ` · <bdi dir="ltr">${escapeHtml(t.source)}</bdi>` : ''}</span></div>
-        ${(t.notes || []).map(n => `<div class="import-note">${escapeHtml(n)}</div>`).join('')}
+        <div class="import-table-title">${escapeHtml(tb.name.replace(/_/g, ' '))} <span>${escapeHtml(t('{kind}، عدد السطور {n}', { kind: tb.kind_label, n: formatNumber(tb.rows) }))} ${tb.source ? `<bdi dir="ltr">${escapeHtml(tb.source)}</bdi>` : ''}</span></div>
+        ${(tb.notes || []).map(n => `<div class="import-note">${escapeHtml(n)}</div>`).join('')}
         <div class="import-columns">
-          ${t.columns.map(c => `<label><span dir="auto" title="${escapeHtml(c.original)}">${escapeHtml(c.original.split('.').reverse().join(' · '))}</span>
-            <select class="wizard-file-input select-compact" data-column="${escapeHtml(c.original)}" data-role="${escapeHtml(c.role)}">${options(c.role)}</select></label>`).join('')}
+          ${tb.columns.map(c => `<label><span dir="auto" title="${escapeHtml(c.original)}">${escapeHtml(c.original.split('.').reverse().join(' / '))}</span>
+            <select class="field" data-column="${escapeHtml(c.original)}" data-role="${escapeHtml(c.role)}">${options(c.role)}</select></label>`).join('')}
         </div>
       </div>`).join('');
   }
@@ -2447,12 +2100,12 @@
       if (res && res.success) {
         await refreshAllData();
         await loadImportReport();
-        showToast('✅ انحفظت معاني الأعمدة وانقرأت البيانات من جديد.', 'success');
+        showToast(t('انحفظت معاني الأعمدة وانقرأت البيانات من جديد.'), 'success');
       } else {
-        showToast(`❌ ${(res && res.error) || 'ما قدرت أحفظ معاني الأعمدة'}`, 'error');
+        showToast(res?.error || t('ما قدرت أحفظ معاني الأعمدة.'), 'error');
       }
     } catch (e) {
-      showToast(`❌ خطأ: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
     } finally {
       elements.btnSaveColumns.disabled = false;
     }
@@ -2464,40 +2117,32 @@
 
     if (!['sqlserver', 'postgres', 'mysql'].includes(srcType)) {
       if (!filePath) {
-        if (elements.wizardConnStatus) {
-          elements.wizardConnStatus.textContent = '⚠️ يرجى اختيار مسار الملف أولاً.';
-          elements.wizardConnStatus.className = 'wizard-conn-status status-err';
-        }
-        showToast('يرجى اختيار مسار الملف أولاً.', 'warning');
+        elements.wizardConnStatus.textContent = t('اختر الملف أول.');
+        elements.wizardConnStatus.className = 'wizard-conn-status status-err';
         return;
       }
     } else if (!cloudConfig?.database) {
-      if (elements.wizardConnStatus) {
-        elements.wizardConnStatus.textContent = '⚠️ يرجى إدخال اسم قاعدة البيانات.';
-        elements.wizardConnStatus.className = 'wizard-conn-status status-err';
-      }
-      showToast('يرجى إدخال اسم قاعدة البيانات.', 'warning');
+      elements.wizardConnStatus.textContent = t('اكتب اسم قاعدة البيانات أول.');
+      elements.wizardConnStatus.className = 'wizard-conn-status status-err';
       return;
     }
 
     closeSetupWizard();
-    showAnalyzingOverlay('جاري استكشاف وتحليل قاعدة البيانات بالذكاء الاصطناعي...', 'يقوم نموذج Qwen 3 بفهم الجداول والأعمدة وتكييف الواجهة وبناء المؤشرات تلقائياً');
-    elements.btnSaveWizard.textContent = 'جاري الاتصال والمزامنة...';
+    showAnalyzingOverlay(t('بقرأ بياناتك...'), t('الذكاء الاصطناعي بيتعرّف على الجداول. ممكن ياخذ دقيقة.'));
     try {
       const res = await pyApi.update_data_source(srcType, filePath, cloudConfig);
       if (res && res.success) {
         isWizardFirstRun = false;
         await refreshAllData();
-        showToast(`✅ ${res.message || 'تم ربط مصدر البيانات بنجاح.'}`, 'success');
+        showToast(res.message, 'success');
       } else {
-        showToast(`❌ ${res.error || 'فشل الاتصال'}`, 'error');
+        showToast(res?.error || t('ما قدرت أربط هذا المصدر.'), 'error');
         if (isWizardFirstRun) openSetupWizard(true);
       }
     } catch (e) {
-      showToast(`❌ خطأ: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
       if (isWizardFirstRun) openSetupWizard(true);
     } finally {
-      elements.btnSaveWizard.textContent = 'ربط ومزامنة البيانات الآن';
       hideAnalyzingOverlay();
     }
   }
@@ -2535,71 +2180,44 @@
     if (!brand) return;
     currentBranding = brand;
     if (elements.brandLogoImg) {
-      elements.brandLogoImg.src = brand.has_custom_logo && brand.logo_data_url
-        ? brand.logo_data_url
-        : 'assets/app_icon.png';
+      elements.brandLogoImg.src = brand.has_custom_logo && brand.logo_data_url ? brand.logo_data_url : 'assets/mark.svg';
     }
-    if (elements.brandCompanyInput && brand.company_name !== undefined) {
-      elements.brandCompanyInput.value = brand.company_name || '';
+    const typing = [elements.brandCompanyInput, elements.brandSubtitleInput, elements.brandWatermarkInput].includes(document.activeElement);
+    if (!typing) {  // التحديث كل عشر ثواني ما بيمسح إللي بينكتب
+      if (elements.brandCompanyInput) elements.brandCompanyInput.value = brand.company_name || '';
+      if (elements.brandSubtitleInput) elements.brandSubtitleInput.value = brand.subtitle || '';
+      if (elements.brandWatermarkInput) elements.brandWatermarkInput.value = brand.is_customized ? (brand.watermark_text || '') : '';
     }
-    if (elements.brandSubtitleInput && brand.subtitle !== undefined) {
-      elements.brandSubtitleInput.value = brand.subtitle || '';
-    }
-    if (elements.brandWatermarkInput) {
-      elements.brandWatermarkInput.value = brand.is_customized ? (brand.watermark_text || '') : '';
-    }
-    if (elements.brandCustomBadge) {
-      elements.brandCustomBadge.textContent = brand.is_customized ? 'هوية العميل مفعلة' : 'الهوية الافتراضية';
-    }
-    if (elements.brandLogoFilename) {
-      elements.brandLogoFilename.textContent = brand.has_custom_logo ? 'شعار مخصص مفعل' : 'لا يوجد شعار مخصص';
+    if (elements.brandLogoFilename && !pendingLogoSourcePath) {
+      elements.brandLogoFilename.textContent = brand.has_custom_logo ? t('في شعار محفوظ') : t('ما في شعار محفوظ');
     }
   }
 
   function applyPrivacyHeaderBadge(privacy) {
     if (!elements.btnHeaderPrivacy || !privacy) return;
-    if (privacy.locked) {
-      elements.btnHeaderPrivacy.classList.add('privacy-locked');
-      elements.btnHeaderPrivacy.title = 'وضع الموظف مفعل (التكاليف مخفية) — انقر لفتح وضع المدير';
-    } else {
-      elements.btnHeaderPrivacy.classList.remove('privacy-locked');
-      elements.btnHeaderPrivacy.title = privacy.enabled
-        ? 'وضع المدير مفتوح — انقر لقفل أو إدارة رمز PIN'
-        : 'قفل خصوصية المدير (إخفاء التكلفة والأرباح)';
-    }
+    elements.btnHeaderPrivacy.classList.toggle('privacy-locked', Boolean(privacy.locked));
+    const label = privacy.locked ? t('التكلفة والأرباح مقفولة') : t('قفل التكلفة والأرباح');
+    elements.btnHeaderPrivacy.title = label;
+    elements.btnHeaderPrivacy.querySelector('span').textContent = label;
   }
 
   function renderPeriodComparison(comp, curr = '') {
     const strip = document.getElementById('period-comparison-strip');
     if (!strip) return;
-    if (!comp || !comp.has_comparison) {
-      strip.classList.add('hidden');
-      return;
-    }
-    strip.classList.remove('hidden');
-    const pairs = [
-      { key: 'weekly', data: comp.weekly },
-      { key: 'monthly', data: comp.monthly }
-    ];
-    pairs.forEach(({ key, data }) => {
+    strip.classList.toggle('hidden', !comp || !comp.has_comparison);
+    if (!comp || !comp.has_comparison) return;
+    [['weekly', comp.weekly], ['monthly', comp.monthly]].forEach(([key, data]) => {
       if (!data) return;
-      const valEl = document.getElementById(`comp-${key}-val`);
+      document.getElementById(`comp-${key}-val`).textContent = `${formatNumber(data.current)} ${curr}`.trim();
       const deltaEl = document.getElementById(`comp-${key}-delta`);
-      const subEl = document.getElementById(`comp-${key}-sub`);
-      if (valEl) valEl.textContent = `${Number(data.current || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${curr}`.trim();
-      if (deltaEl) {
-        if (data.delta_pct === null || data.delta_pct === undefined) {
-          deltaEl.textContent = 'جديد';
-          deltaEl.className = 'period-delta-badge';
-        } else {
-          const sign = data.delta_pct >= 0 ? '+' : '';
-          deltaEl.textContent = `\u200e${sign}${data.delta_pct}%`;
-          deltaEl.className = `period-delta-badge ${data.delta_pct >= 0 ? 'up' : 'down'}`;
-        }
-      }
-      if (subEl) {
-        subEl.textContent = `السابق: ${Number(data.previous || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} (${data.current_tx || 0} مقابل ${data.previous_tx || 0} حركة)`;
-      }
+      const delta = data.delta_pct;
+      const known = delta !== null && delta !== undefined;
+      deltaEl.textContent = !known ? '' : delta === 0 ? t('نفس الفترة اللي قبلها')
+        : t(delta > 0 ? 'زادت {n}%' : 'نزلت {n}%', { n: Math.abs(delta) });
+      deltaEl.className = `period-delta-badge ${known && delta !== 0 ? (delta > 0 ? 'up' : 'down') : ''}`;
+      document.getElementById(`comp-${key}-sub`).textContent = t('الفترة اللي قبلها {previous}، وعدد الفواتير {now} مقابل {before}', {
+        previous: `${formatNumber(data.previous)} ${curr}`.trim(), now: formatNumber(data.current_tx), before: formatNumber(data.previous_tx)
+      });
     });
   }
 
@@ -2614,9 +2232,7 @@
         if (elements.licenseHwidCode) elements.licenseHwidCode.textContent = lic.hwid || '----';
         if (elements.licenseStatusBadge) {
           elements.licenseStatusBadge.textContent = lic.label || '';
-          elements.licenseStatusBadge.style.color = lic.color || '';
-          const licenseSection = document.getElementById('license-section');
-          if (licenseSection) licenseSection.style.display = lic.status === 'open' ? 'none' : '';
+          document.getElementById('license-tab').classList.toggle('hidden', lic.status === 'open');
         }
         if (elements.licenseCustomerInput && lic.customer_name) {
           elements.licenseCustomerInput.value = lic.customer_name;
@@ -2627,10 +2243,7 @@
       }
       if (pyApi.get_smart_audit && elements.badgeAuditCount) {
         const audit = await pyApi.get_smart_audit();
-        const cnt = audit?.summary?.total_alerts || 0;
-        elements.badgeAuditCount.textContent = String(cnt);
-        if (cnt > 0) elements.badgeAuditCount.classList.remove('hidden');
-        else elements.badgeAuditCount.classList.add('hidden');
+        showAuditCount(audit?.summary?.total_alerts || 0);
       }
     } catch (e) {
       console.warn('Error loading commercial state:', e);
@@ -2649,80 +2262,53 @@
       const audit = await pyApi.get_smart_audit();
       const s = audit.summary || {};
       const curr = audit.currency_symbol || currentCurrencySymbol || '';
-      const cnt = s.total_alerts || 0;
-      if (elements.badgeAuditCount) {
-        elements.badgeAuditCount.textContent = String(cnt);
-        if (cnt > 0) elements.badgeAuditCount.classList.remove('hidden');
-        else elements.badgeAuditCount.classList.add('hidden');
-      }
-      if (elements.auditSummaryPills) {
-        const frozenVal = s.frozen_capital_display || `${Number(s.frozen_capital || 0).toLocaleString()} ${curr}`.trim();
-        elements.auditSummaryPills.innerHTML = `
-          <span class="report-badge">إجمالي الملاحظات: ${cnt}</span>
-          <span class="audit-sev-badge audit-sev-critical">حرجة: ${s.critical || 0}</span>
-          <span class="audit-sev-badge audit-sev-warning">تحذيرات: ${s.warning || 0}</span>
-          <span class="report-badge">رأس المال البطيء: ${escapeHtml(frozenVal)}</span>
-        `;
-      }
-      if (elements.tbodyAuditAlerts) {
-        elements.tbodyAuditAlerts.innerHTML = '';
-        const alerts = audit.alerts || [];
-        if (alerts.length === 0) {
-          elements.tbodyAuditAlerts.innerHTML = `<tr><td colspan="4" style="text-align: center; padding: 24px; color: var(--apple-green);">✅ سجل المتجر سليم: لا توجد ملاحظات تسعير خاسر أو بضاعة راكدة حرجة.</td></tr>`;
-          return;
-        }
-        alerts.forEach(al => {
-          const tr = document.createElement('tr');
-          const sevCls = al.severity === 'critical' ? 'audit-sev-critical' : (al.severity === 'warning' ? 'audit-sev-warning' : 'audit-sev-info');
-          tr.innerHTML = `
-            <td><span class="audit-sev-badge ${sevCls}">${escapeHtml(al.badge || 'تنبيه')}</span></td>
-            <td style="font-weight: 600;">${escapeHtml(al.title || '')}</td>
-            <td style="color: var(--text-secondary); font-size: 12px;">${escapeHtml(al.detail || '')}</td>
-            <td><button type="button" class="btn-audit-ask">شوف التحليل</button></td>
-          `;
-          const askBtn = tr.querySelector('.btn-audit-ask');
-          if (askBtn) {
-            askBtn.addEventListener('click', () => {
-              elements.auditRadarDialog.close('action');
-              switchTab('tab-chat');
-              if (elements.chatInput) {
-                elements.chatInput.value = al.suggested_question || al.title || '';
-                handleSendMessage();
-              }
-            });
-          }
-          elements.tbodyAuditAlerts.appendChild(tr);
+      showAuditCount(s.total_alerts || 0);
+      const frozen = s.frozen_capital_display || `${formatNumber(s.frozen_capital)} ${curr}`.trim();
+      elements.auditSummaryPills.innerHTML = [
+        ['كل الملاحظات', s.total_alerts || 0], ['خطيرة', s.critical || 0], ['تحذير', s.warning || 0], ['فلوس واقفة ببضاعة ما بتنباع', frozen]
+      ].map(([label, value]) => `<span>${escapeHtml(t(label))}: <strong><bdi>${escapeHtml(value)}</bdi></strong></span>`).join('');
+
+      const alerts = audit.alerts || [];
+      elements.tbodyAuditAlerts.innerHTML = alerts.length ? '' : `<tr><td colspan="4" class="cell-empty">${escapeHtml(t('ما في ملاحظات: ما لقينا تسعير خاسر ولا بضاعة واقفة.'))}</td></tr>`;
+      alerts.forEach(al => {
+        const tr = document.createElement('tr');
+        const cls = { critical: 'tag-out', warning: 'tag-soon' }[al.severity] || '';
+        tr.innerHTML = `
+          <td><span class="tag ${cls}">${escapeHtml(plain(al.badge) || t('تنبيه'))}</span></td>
+          <td class="cell-strong"><bdi>${escapeHtml(al.title || '')}</bdi></td>
+          <td>${escapeHtml(al.detail || '')}</td>
+          <td><button type="button" class="btn btn-audit-ask">${escapeHtml(t('شوف التحليل'))}</button></td>`;
+        tr.querySelector('.btn-audit-ask').addEventListener('click', () => {
+          elements.auditRadarDialog.close('action');
+          switchTab('tab-chat');
+          elements.chatInput.value = al.suggested_question || al.title || '';
+          handleSendMessage();
         });
-      }
+        elements.tbodyAuditAlerts.appendChild(tr);
+      });
     } catch (e) {
-      showToast(`تعذر تشغيل رادار التدقيق: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
     }
+  }
+
+  function showAuditCount(count) {
+    if (!elements.badgeAuditCount) return;
+    elements.badgeAuditCount.textContent = String(count);
+    elements.badgeAuditCount.classList.toggle('hidden', count === 0);
   }
 
   async function openPrivacyDialog() {
     if (!elements.privacyPinDialog || !pyApi || !pyApi.get_privacy_status) return;
     const st = await pyApi.get_privacy_status();
     applyPrivacyHeaderBadge(st);
-    if (elements.privacyStatusDesc) elements.privacyStatusDesc.textContent = `الحالة الحالية: ${st.label}`;
-    if (elements.inputPinUnlock) elements.inputPinUnlock.value = '';
-    if (elements.inputPinNew) elements.inputPinNew.value = '';
-
-    if (st.locked) {
-      elements.privacyUnlockGroup?.classList.remove('hidden');
-      elements.privacySetupGroup?.classList.add('hidden');
-      elements.btnPinLockNow?.classList.add('hidden');
-      elements.btnPinDisable?.classList.add('hidden');
-    } else if (st.enabled) {
-      elements.privacyUnlockGroup?.classList.add('hidden');
-      elements.privacySetupGroup?.classList.remove('hidden');
-      elements.btnPinLockNow?.classList.remove('hidden');
-      elements.btnPinDisable?.classList.remove('hidden');
-    } else {
-      elements.privacyUnlockGroup?.classList.add('hidden');
-      elements.privacySetupGroup?.classList.remove('hidden');
-      elements.btnPinLockNow?.classList.add('hidden');
-      elements.btnPinDisable?.classList.add('hidden');
-    }
+    elements.privacyStatusDesc.textContent = st.label;
+    elements.inputPinUnlock.value = '';
+    elements.inputPinNew.value = '';
+    elements.privacyUnlockGroup.classList.toggle('hidden', !st.locked);
+    elements.privacySetupGroup.classList.toggle('hidden', st.locked);
+    elements.btnPinLockNow.classList.toggle('hidden', st.locked || !st.enabled);
+    elements.btnPinDisable.classList.toggle('hidden', st.locked || !st.enabled);
+    document.getElementById('btn-privacy-submit').textContent = st.locked ? t('فتح القفل') : t('حفظ الرمز');
     openModalDialogWithFallback(elements.privacyPinDialog);
   }
 
@@ -2740,16 +2326,16 @@
 
   async function handleExportExecutiveBrief() {
     if (!pyApi || !pyApi.export_executive_brief_pdf) return;
-    showToast('⏳ جاري إعداد وتصدير التقرير التنفيذي الدوري الشامل PDF...', 'info');
+    showToast(t('بجهّز التقرير...'), 'info');
     try {
       const res = await pyApi.export_executive_brief_pdf();
       if (res && res.success) {
-        showToast(`✅ ${res.message}`, 'success');
+        showToast(res.message, 'success');
       } else {
-        showToast(`❌ ${res?.error || 'تعذر إنشاء التقرير التنفيذي'}`, 'error');
+        showToast(res?.error || t('ما قدرت أصدّر الملف.'), 'error');
       }
     } catch (e) {
-      showToast(`❌ خطأ: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
     }
   }
 
@@ -2761,12 +2347,12 @@
     try {
       const res = await fn(days);
       if (res && res.success) {
-        showToast(`✅ ${res.message}`, 'success');
+        showToast(res.message, 'success');
       } else {
-        showToast(`❌ ${res?.error || 'تعذر تصدير أمر الشراء'}`, 'error');
+        showToast(res?.error || t('ما قدرت أصدّر الملف.'), 'error');
       }
     } catch (e) {
-      showToast(`❌ خطأ: ${e}`, 'error');
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
     }
   }
 
@@ -2785,7 +2371,7 @@
         if (elPort) elPort.value = p.port;
         if (elHost) elHost.value = p.host;
         if (elDb) elDb.value = p.db;
-        if (guideEl) guideEl.textContent = p.guide;
+        if (guideEl) guideEl.textContent = t(p.guide);
       });
     });
 
@@ -2796,7 +2382,7 @@
         if (res && res.success && res.path) {
           pendingLogoSourcePath = res.path;
           clearBrandLogoPending = false;
-          if (elements.brandLogoFilename) elements.brandLogoFilename.textContent = `محدد: ${res.filename || res.path}`;
+          if (elements.brandLogoFilename) elements.brandLogoFilename.textContent = t('الشعار الجديد: {name}. اضغط حفظ.', { name: res.filename || res.path });
         }
       });
     }
@@ -2816,9 +2402,9 @@
           clearBrandLogoPending = false;
           applyBrandingState(res);
           await loadKpis();
-          showToast(`✅ ${res.message}`, 'success');
+          showToast(res.message, 'success');
         } else {
-          showToast(`❌ ${res?.error || 'تعذر حفظ الهوية'}`, 'error');
+          showToast(res?.error || t('ما قدرت أحفظ الاسم والشعار.'), 'error');
         }
       });
     }
@@ -2831,7 +2417,7 @@
         clearBrandLogoPending = false;
         applyBrandingState(res);
         await loadKpis();
-        showToast('✅ تم استعادة الهوية الافتراضية للتطبيق.', 'info');
+        showToast(t('رجع الاسم والشعار الأصلي.'), 'success');
       });
     }
 
@@ -2840,10 +2426,10 @@
         const hwid = (elements.licenseHwidCode ? elements.licenseHwidCode.textContent : '').trim();
         if (!hwid) return;
         try {
-          if (navigator.clipboard) await navigator.clipboard.writeText(hwid);
-          showToast(`📋 تم نسخ بصمة الجهاز: ${hwid}`, 'success');
+          await navigator.clipboard.writeText(hwid);
+          showToast(t('انتسخ رقم الجهاز.'), 'success');
         } catch (_) {
-          showToast(`بصمة الجهاز: ${hwid}`, 'info');
+          showToast(t('رقم هذا الجهاز: {id}', { id: hwid }), 'info');
         }
       });
     }
@@ -2856,9 +2442,9 @@
         const res = await pyApi.activate_license(key, cust);
         if (res && res.success) {
           await loadCommercialState();
-          showToast(`✅ ${res.message}`, 'success');
+          showToast(res.message, 'success');
         } else {
-          showToast(`❌ ${res?.error || 'فشل تفعيل المفتاح'}`, 'error');
+          showToast(res?.error || t('المفتاح مش صحيح.'), 'error');
         }
       });
     }
@@ -2879,7 +2465,7 @@
         const res = await pyApi.lock_privacy_pin();
         elements.privacyPinDialog.close('lock');
         await refreshViewsAfterPrivacyChange();
-        showToast(`🔒 ${res?.message || 'تم القفل.'}`, 'info');
+        showToast(res?.message, 'info');
       });
     }
     if (elements.btnPinDisable) {
@@ -2890,9 +2476,9 @@
         if (res && res.success) {
           elements.privacyPinDialog.close('disable');
           await refreshViewsAfterPrivacyChange();
-          showToast(`🔓 ${res.message}`, 'success');
+          showToast(res.message, 'success');
         } else {
-          showToast(`❌ ${res?.error || 'أدخل رمز PIN الحالي في حقل الرمز أولاً.'}`, 'error');
+          showToast(res?.error || t('اكتب رمز المدير أول.'), 'error');
         }
       });
     }
@@ -2912,9 +2498,9 @@
         if (res && res.success) {
           elements.privacyPinDialog.close('done');
           await refreshViewsAfterPrivacyChange();
-          showToast(`✅ ${res.message || 'تم تحديث الخصوصية بنجاح.'}`, 'success');
+          showToast(res.message, 'success');
         } else {
-          showToast(`❌ ${res?.error || 'فشلت العملية'}`, 'error');
+          showToast(res?.error || t('الرمز مش صحيح.'), 'error');
         }
       });
     }
@@ -2929,6 +2515,63 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#039;');
+  }
+
+  function icon(id) {
+    return `<svg aria-hidden="true"><use href="#${id}"></use></svg>`;
+  }
+
+  // الرموز التعبيرية بنصوص المحرك بدلها أيقونات بالتصميم
+  function plain(text) {
+    return String(text ?? '').replace(/(?![©®™])\p{Extended_Pictographic}️?[ \t]*/gu, '').trim();
+  }
+
+  // ==========================================
+  // Language and theme
+  // ==========================================
+  function saveUiSettings(changes) {
+    if (pyApi && pyApi.save_ui_settings) pyApi.save_ui_settings(changes).catch(e => console.warn('UI settings not saved:', e));
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('store_ai_theme', theme); } catch (_) {}
+    if (activeTab === 'tab-charts') loadChartsData();
+    if (charts.custom && lastCustomChart) renderCustomChart(lastCustomChart);
+  }
+
+  async function changeLanguage(lang) {
+    if (lang === I18N.lang) return;
+    I18N.set(lang);
+    if (pyApi && pyApi.save_ui_settings) await pyApi.save_ui_settings({ language: lang });  // الأرقام والتنبيهات بتيجي من البرنامج باللغة الجديدة
+    elements.aiCustomChartContainer.classList.add('hidden');
+    await refreshAllData();
+    if (activeTab !== 'tab-chat') switchTab(activeTab);
+    if (pyApi && pyApi.get_data_state) renderSyncState(await pyApi.get_data_state());
+    if (!elements.importReport.classList.contains('hidden')) await loadImportReport();
+  }
+
+  function setupPreferences() {
+    document.querySelectorAll('.lang-btn').forEach(btn => btn.addEventListener('click', () => changeLanguage(btn.dataset.lang)));
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      applyTheme(theme);
+      saveUiSettings({ theme });
+    });
+    document.querySelectorAll('.settings-tab').forEach(btn => btn.addEventListener('click', () => openSettingsPane(btn.dataset.settings)));
+  }
+
+  function openSettingsPane(id) {
+    document.querySelectorAll('.settings-tab').forEach(b => b.classList.toggle('active', b.dataset.settings === id));
+    document.querySelectorAll('.settings-section').forEach(s => s.classList.toggle('active', s.id === id));
+  }
+
+  // نافذة البرنامج ما بتحفظ localStorage بعد الإغلاق، فالاختيارات محفوظة بملف عند البرنامج
+  async function restorePreferences() {
+    const saved = pyApi && pyApi.get_ui_settings ? await pyApi.get_ui_settings() : {};
+    if (saved.theme) applyTheme(saved.theme);
+    if (saved.shortcuts) localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(saved.shortcuts));
+    I18N.set(saved.language || 'ar');
   }
 
   // Bootstrap

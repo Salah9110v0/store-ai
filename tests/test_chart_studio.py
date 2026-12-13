@@ -86,7 +86,7 @@ class TestChartStudio(unittest.TestCase):
                     joined = " | ".join(suggestions)
                     self.assertNotIn("الفروع", joined)
                     self.assertNotIn("طرق الدفع", joined)
-                    self.assertTrue(any("genre" in s or "platform" in s or "positive_ratings" in s for s in suggestions))
+                    self.assertTrue(any(k in joined for k in ("genre", "platform", "positive_ratings", "النوع", "المنصة", "السعر")))
                 finally:
                     dc.close()
 

@@ -12,6 +12,7 @@ from backend.data_connector import UniversalDataConnector
 from backend.table_importer import ROLE_LABELS
 from backend.ai_engine import StoreAIEngine
 from backend.session_manager import ChatSessionManager
+from backend.ui_language import UiSettings, in_ui_language, ui_english
 from backend.app_paths import get_app_root, configure_utf8_streams
 from backend.commercial import (
     BrandingManager,
@@ -20,12 +21,20 @@ from backend.commercial import (
     CommercialAnalytics,
 )
 
+
+@in_ui_language
 class StoreAPIBridge:
     """
     جسر الربط البرمجي الشامل (Python <-> JavaScript Bridge):
     - يربط واجهة الويب التفاعلية (HTML/CSS/JS) بمحركات البايثون المحلية
     - استدعاء آمن وسريع للمؤشرات الحيوية، استعلامات الذكاء الاصطناعي، الرسوم البيانية، والجلسات
     """
+    ui: Optional[UiSettings] = None
+
+    @property
+    def language(self) -> str:
+        return self.ui.language if self.ui else "ar"
+
     def __init__(self, window=None):
         configure_utf8_streams()
         self._window = window
@@ -37,6 +46,44 @@ class StoreAPIBridge:
         self.license = LicenseManager()
         self.privacy = PrivacyPinManager()
         self.commercial = CommercialAnalytics()
+        self.ui = UiSettings()
+        self.ai.ui_language = self.ui.language
+
+    # ==========================
+    # لغة الواجهة وشكلها
+    # ==========================
+    def get_ui_settings(self) -> Dict[str, Any]:
+        return self.ui.data
+
+    def save_ui_settings(self, settings: Dict[str, Any]) -> Dict[str, Any]:
+        """حفظ اللغة والوضع (فاتح / غامق) والاختصارات بملف، لأن نافذة البرنامج بتنساهم لما تتسكر"""
+        saved = self.ui.save(settings)
+        self.ai.ui_language = self.ui.language
+        return saved
+
+    def _say(self, text: str) -> str:
+        """نص من نصوص البرنامج بلغة الواجهة"""
+        return ui_english(text, self.data_names()) if self.language == "en" else text
+
+    def _askable(self, questions: List[str]) -> List[str]:
+        """الأسئلة المقترحة بالإنجليزي: بنعرض بس السؤال اللي جوابه نفس جواب السؤال العربي"""
+        names = self.data_names()
+        if self.language != "en" or not names:
+            return questions
+        out = []
+        for question in questions:
+            english = ui_english(question, names)
+            right, got = self.ai.any_table.answer(question), self.ai.any_table.answer(english)
+            if right and got and right["sql"] == got["sql"]:
+                out.append(english)
+        return out
+
+    def data_names(self) -> Dict[str, str]:
+        """أسماء الأعمدة والجداول كما هي بالبيانات، للنصوص الإنجليزية"""
+        try:
+            return self.ai.any_table.original_names() if self.ai.any_table.covers_everything() else {}
+        except Exception:
+            return {}
 
     def set_window(self, window):
         """تعيين مرجع نافذة pywebview لدعم الحوارات الأصلية"""
@@ -117,10 +164,10 @@ class StoreAPIBridge:
             return {
                 "cards": cards,
                 "is_shop": not self.ai.any_table.covers_everything(),
-                "system_title": brand["effective_title"] if brand.get("company_name") else profile.get("system_title", "لوحة إدارة المتجر الذكية"),
+                "system_title": self._system_title(brand, profile),
                 "system_subtitle": brand["effective_subtitle"] if brand.get("subtitle") else profile.get("system_subtitle", "Store AI Executive Assistant"),
                 "currency_symbol": curr,
-                "suggested_questions": profile.get("suggested_questions", []),
+                "suggested_questions": self._askable(profile.get("suggested_questions", [])),
                 "total_revenue": cards[0].get("formatted_value", rev_fallback) if len(cards) > 0 else rev_fallback,
                 "total_invoices": cards[1].get("formatted_value", "0 حركة") if len(cards) > 1 else "0 حركة",
                 "total_stock": cards[2].get("formatted_value", "0 قطعة") if len(cards) > 2 else "0 قطعة",
@@ -141,6 +188,14 @@ class StoreAPIBridge:
                 "error": str(e)
             }
 
+    def _system_title(self, brand: Dict[str, Any], profile: Dict[str, Any]) -> str:
+        if brand.get("company_name"):
+            return brand["effective_title"]
+        english = str(profile.get("system_subtitle") or "")
+        if self.language == "en" and re.search("[A-Za-z]", english) and not re.search("[\u0600-\u06ff]", english) and not english.startswith("Universal"):
+            return english
+        return profile.get("system_title", "لوحة إدارة المتجر الذكية")
+
     def get_active_source(self) -> Dict[str, Any]:
         """معلومات مصدر البيانات النشط حالياً والتحقق من صلاحيته"""
         cfg = self.dc.config
@@ -155,13 +210,13 @@ class StoreAPIBridge:
 
         display_name = os.path.basename(file_path) if file_path else (source_type.upper() if source_type else "غير محدد")
         if source_type == "excel":
-            type_label = "EXCEL ملف"
+            type_label = "ملف Excel"
         elif source_type == "sqlite":
-            type_label = "SQLITE قاعدة"
+            type_label = "قاعدة SQLite"
         elif source_type == "csv":
-            type_label = "CSV ملف"
+            type_label = "ملف CSV"
         elif source_type:
-            type_label = f"CLOUD: {source_type.upper()}"
+            type_label = {"sqlserver": "SQL Server", "postgres": "PostgreSQL", "postgresql": "PostgreSQL", "mysql": "MySQL"}.get(source_type, source_type)
         else:
             type_label = "لا يوجد مصدر"
 
@@ -222,14 +277,18 @@ class StoreAPIBridge:
     def test_ai_connection(self) -> Dict[str, Any]:
         """فحص واختبار استجابة محرك الذكاء الاصطناعي المحلي فورياً"""
         try:
-            t0 = datetime.now()
             status_text, status_color = self.ai.get_ai_status()
+            llama = self.ai._get_llama()
+            if not llama:
+                return {"success": False, "text": status_text, "color": status_color, "error": "الذكاء الاصطناعي مش شغال. الحسابات شغالة، بس الأسئلة المفتوحة لأ."}
+            t0 = datetime.now()
+            self.ai._safe_chat_completion(llama, messages=[{"role": "user", "content": "Say: ready"}], max_tokens=8, temperature=0.0)
             latency = (datetime.now() - t0).total_seconds()
             return {
                 "success": True,
                 "text": status_text,
                 "color": status_color,
-                "message": f"تم الفحص بنجاح: {status_text} (استجابة فورية: {latency:.2f} ثانية)"
+                "message": f"الذكاء الاصطناعي شغال، وجاوب خلال {latency:.1f} ثانية."
             }
         except Exception as e:
             return {
@@ -359,7 +418,7 @@ class StoreAPIBridge:
         cats = self.ai.metrics.breakdown("revenue", ("category", "dept", "branch"))
         if len(cats) > 7:
             cats = cats[:6] + [("أخرى", round(sum(v for _, v in cats[6:]), 2))]
-        shorten = lambda n: n[:22] + "..." if len(n) > 24 else n  # noqa: E731
+        shorten = lambda n: n[:36] + "..." if len(n) > 38 else n  # noqa: E731
         return {
             "sales_trend": {"labels": [n for n, _ in months], "data": [v for _, v in months]},
             "top_products": {"labels": [shorten(n) for n, _ in products], "data": [int(v) if v.is_integer() else v for _, v in products]},
@@ -715,7 +774,7 @@ class StoreAPIBridge:
             source = self.get_active_source()
             return {
                 "success": True,
-                "message": f"تم ربط وتحديث مصدر البيانات وتكييف النظام بالذكاء الاصطناعي بنجاح ({profile.get('system_title')})!",
+                "message": f"انربطت البيانات وصارت جاهزة: {source['display_name']}",
                 "profile": profile,
                 "kpis": kpis,
                 "source": source
@@ -780,22 +839,22 @@ class StoreAPIBridge:
         if t == "excel":
             pywebview_filter = ('Excel Files (*.xlsx;*.xls)',)
             tk_filter = [("Excel Files (*.xlsx;*.xls)", "*.xlsx;*.xls")]
-            title_text = "اختر ملف Excel (.xlsx / .xls)"
+            title_text = self._say("اختر ملف Excel (.xlsx / .xls)")
         elif t == "sqlite":
             pywebview_filter = ('SQLite Databases (*.db;*.sqlite;*.sqlite3)',)
             tk_filter = [("SQLite Databases (*.db;*.sqlite;*.sqlite3)", "*.db;*.sqlite;*.sqlite3")]
-            title_text = "اختر قاعدة بيانات SQLite (.db / .sqlite)"
+            title_text = self._say("اختر قاعدة بيانات SQLite (.db / .sqlite)")
         elif t == "csv":
             pywebview_filter = ('CSV Files (*.csv)',)
             tk_filter = [("CSV Files (*.csv)", "*.csv")]
-            title_text = "اختر ملف CSV (.csv)"
+            title_text = self._say("اختر ملف CSV (.csv)")
         else:
             pywebview_filter = ('Data Files (*.xlsx;*.xls;*.db;*.sqlite;*.csv)', 'All Files (*.*)')
             tk_filter = [
                 ("Data Files", "*.xlsx;*.xls;*.db;*.sqlite;*.csv"),
                 ("All Files", "*.*")
             ]
-            title_text = "اختر ملف قاعدة البيانات أو البيانات"
+            title_text = self._say("اختر ملف قاعدة البيانات أو البيانات")
 
         try:
             if self._window:
@@ -830,8 +889,8 @@ class StoreAPIBridge:
     # ==========================
     # 8. تصدير التقارير إلى Excel و PDF
     # ==========================
-    @staticmethod
-    def _resolve_export_path(title: str, ext: str, prefix: str = "تقرير") -> tuple:
+    def _resolve_export_path(self, title: str, ext: str, prefix: str = "تقرير") -> tuple:
+        prefix = self._say(prefix)
         user_downloads = os.path.join(os.path.expanduser("~"), "Downloads")
         if not os.path.exists(user_downloads):
             user_downloads = os.path.join(os.path.expanduser("~"), "Desktop")
@@ -861,13 +920,45 @@ class StoreAPIBridge:
                 return reg, bold if os.path.exists(bold) else reg
         return None, None
 
+    @staticmethod
+    def _write_excel(df, path: str) -> None:
+        """جدول مرتب: ترويسة واضحة ثابتة، أعمدة على قد محتواها، والورقة من اليمين إذا الأعمدة عربية"""
+        import pandas as pd
+        from openpyxl.styles import Font, PatternFill
+        from openpyxl.utils import get_column_letter
+        df = df.map(lambda v: v.replace("\u2068", "").replace("\u2069", "") if isinstance(v, str) else v)
+        with pd.ExcelWriter(path, engine="openpyxl") as writer:
+            df.to_excel(writer, index=False)
+            sheet = next(iter(writer.sheets.values()))
+            sheet.sheet_view.rightToLeft = any(re.search("[\u0600-\u06ff]", str(c)) for c in df.columns)
+            sheet.freeze_panes = "A2"
+            for i, column in enumerate(df.columns, 1):
+                sheet.cell(1, i).font = Font(bold=True, color="FFFFFF")
+                sheet.cell(1, i).fill = PatternFill("solid", fgColor="123D31")
+                widest = max([len(str(column)), *(len(str(v)) for v in df.iloc[:200, i - 1])])
+                sheet.column_dimensions[get_column_letter(i)].width = min(max(widest + 3, 10), 48)
+                for row in range(2, sheet.max_row + 1):
+                    if isinstance(sheet.cell(row, i).value, float):
+                        sheet.cell(row, i).number_format = "#,##0.00"
+
+    @staticmethod
+    def _numbers_for_excel(df):
+        """الأرقام المكتوبة نص مثل 41,096.50 بترجع أرقام حتى تنجمع بالإكسل. عمود فيه كود بأوله صفر بيضل نص"""
+        number = re.compile(r"-?(0|[1-9]\d{0,2}(,\d{3})+|[1-9]\d{0,11})(\.\d+)?")
+        for i in range(df.shape[1]):
+            values = df.iloc[:, i]
+            written = [v for v in values if isinstance(v, str)]
+            if written and all(number.fullmatch(v) for v in written):
+                df.isetitem(i, [(float if "." in v else int)(v.replace(",", "")) if isinstance(v, str) else v for v in values])
+        return df
+
     def export_excel(self, title: str, headers: List[str], rows: List[List[Any]]) -> Dict[str, Any]:
         """تصدير أي جدول تقرير إداري مباشرة إلى ملف Excel منسق"""
         try:
             import pandas as pd
-            df = pd.DataFrame(rows, columns=headers)
+            df = self._numbers_for_excel(pd.DataFrame(rows, columns=headers))
             filename, out_path = self._resolve_export_path(title, "xlsx", prefix="تقرير")
-            df.to_excel(out_path, index=False, engine="openpyxl")
+            self._write_excel(df, out_path)
             self._open_file_safe(out_path)
             return {
                 "success": True,
@@ -906,7 +997,7 @@ class StoreAPIBridge:
             if columns and not df.empty and list(df.columns) != columns:
                 df = df.reindex(columns=columns)
             filename, out_path = self._resolve_export_path(table_name, "xlsx", prefix="جدول")
-            df.to_excel(out_path, index=False, engine="openpyxl")
+            self._write_excel(df, out_path)
             self._open_file_safe(out_path)
             return {
                 "success": True,
@@ -917,79 +1008,110 @@ class StoreAPIBridge:
         except Exception as e:
             return {"success": False, "error": f"فشل تصدير الجدول إلى Excel: {str(e)}"}
 
-    def _create_branded_pdf(self, title: str, orientation: str = "P"):
-        """تهيئة مستند PDF عربي RTL موحد بهوية العميل التجارية وشعاره"""
+    def _create_branded_pdf(self, title: str, orientation: str = "P", language: str = ""):
+        """مستند PDF باسم الشركة وشعارها: من اليمين بالعربي ومن اليسار بالإنجليزي"""
         from fpdf import FPDF
 
         reg_font, bold_font = self._find_arabic_ttf_pair()
         if not reg_font:
             raise RuntimeError("لم يتم العثور على خط عربي متوافق على النظام.")
 
+        english = (language or self.language) == "en"
         brand = self.branding.get_branding()
         pdf = FPDF(orientation=orientation, unit="mm", format="A4")
+        pdf.start_side = "L" if english else "R"
         pdf.set_auto_page_break(auto=True, margin=15)
         pdf.add_page()
         pdf.add_font("ArabicDoc", "", reg_font)
         pdf.add_font("ArabicDoc", "B", bold_font or reg_font)
-        pdf.set_text_shaping(use_shaping_engine=True, direction="rtl", script="arab", language="ara")
+        if english:
+            pdf.set_text_shaping(use_shaping_engine=True)  # every cell takes the direction of its own text, so Arabic names stay right
+        else:
+            pdf.set_text_shaping(use_shaping_engine=True, direction="rtl", script="arab", language="ara")
 
-        safe_title = str(title or "تقرير إداري").strip() or "تقرير إداري"
-        brand_label = brand.get("effective_title") or "مساعد المدير الذكي (Store AI)"
-
-        pdf.set_fill_color(15, 23, 42)
-        pdf.set_text_color(248, 250, 252)
-        pdf.set_font("ArabicDoc", "B", 15)
-        pdf.cell(0, 14, safe_title, new_x="LMARGIN", new_y="NEXT", align="R", fill=True)
-
+        safe_title = str(title or "").strip() or ("Report" if english else "تقرير إداري")
+        brand_label = brand["company_name"] or ("Store AI" if english else "مساعد المدير الذكي (Store AI)")
+        top = pdf.get_y()
         if brand.get("has_custom_logo") and brand.get("logo_path"):
             try:
-                pdf.image(brand["logo_path"], x=12, y=11.5, h=11)
+                pdf.image(brand["logo_path"], x=pdf.w - pdf.r_margin - 14 if english else pdf.l_margin, y=top, h=14)
             except Exception:
                 pass
-
+        pdf.set_text_color(*self.PDF_INK)
+        pdf.set_font("ArabicDoc", "B", 17)
+        pdf.cell(0, 9, self._pdf_text(safe_title), new_x="LMARGIN", new_y="NEXT", align=pdf.start_side)
         pdf.set_font("ArabicDoc", "", 9)
-        pdf.set_text_color(100, 116, 139)
-        pdf.cell(
-            0,
-            7,
-            f"تاريخ الإنشاء: {datetime.now().strftime('%Y-%m-%d %H:%M')} | {brand_label}",
-            new_x="LMARGIN",
-            new_y="NEXT",
-            align="R",
-        )
-        pdf.ln(3)
+        pdf.set_text_color(*self.PDF_MUTED)
+        created = datetime.now().strftime("%Y-%m-%d %H:%M")
+        pdf.cell(0, 6, f"{brand_label} | {created}", new_x="LMARGIN", new_y="NEXT", align=pdf.start_side)
+        # خطين تحت العنوان، مثل إقفال الحساب بدفتر المحاسبة
+        y = max(pdf.get_y() + 2, top + 16)
+        pdf.set_draw_color(*self.PDF_PINE)
+        pdf.set_line_width(0.5)
+        pdf.line(pdf.l_margin, y, pdf.w - pdf.r_margin, y)
+        pdf.set_line_width(0.2)
+        pdf.line(pdf.l_margin, y + 1.2, pdf.w - pdf.r_margin, y + 1.2)
+        pdf.set_y(y + 5)
         return pdf, safe_title
 
+    PDF_INK, PDF_MUTED, PDF_PINE, PDF_PAPER, PDF_RULE = (23, 39, 31), (88, 108, 98), (18, 96, 74), (240, 245, 241), (205, 217, 209)
+
     @staticmethod
-    def _write_rtl_pdf_table(pdf, headers: List[str], rows: List[List[Any]]) -> None:
+    def _pdf_text(value: Any) -> str:
+        return re.sub(r"[\U00010000-\U0010ffff\u2600-\u27bf\u23f3\ufe0f\u2068\u2069]", "", str(value)).strip()
+
+    @staticmethod
+    def _pdf_number(value: Any) -> str:
+        return "-" if value is None else f"{value:,.2f}" if isinstance(value, (int, float)) else str(value)
+
+    def _pdf_heading(self, pdf, text: str) -> None:
+        pdf.set_font("ArabicDoc", "B", 12.5)
+        pdf.set_text_color(*self.PDF_PINE)
+        pdf.cell(0, 9, self._pdf_text(text), new_x="LMARGIN", new_y="NEXT", align=pdf.start_side)
+
+    def _pdf_paragraph(self, pdf, text: str) -> None:
+        pdf.set_fill_color(*self.PDF_PAPER)
+        pdf.set_text_color(*self.PDF_INK)
+        pdf.set_font("ArabicDoc", "", 11)
+        pdf.multi_cell(0, 7, self._pdf_text(text), align=pdf.start_side, fill=True, padding=(2, 3), new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(4)
+
+    @staticmethod
+    def _pdf_widths(headers: List[str], rows: List[List[Any]]) -> tuple:
+        """عمود الاسم بياخذ مساحة أكبر من عمود الرقم"""
+        longest = [max([len(h)] + [len(str(r[i])) for r in rows]) for i, h in enumerate(headers)]
+        return tuple(min(max(n, 9), 42) for n in longest)
+
+    def _write_pdf_table(self, pdf, headers: List[str], rows: List[List[Any]]) -> None:
         from fpdf.fonts import FontFace
 
         if not headers or not rows:
             return
-        rtl_headers = [str(h) for h in reversed(headers)]
+        rtl = pdf.start_side == "R"
+        order = (lambda cells: list(reversed(cells))) if rtl else list
         pdf.set_font("ArabicDoc", "", 10)
-        pdf.set_text_color(15, 23, 42)
-        pdf.set_fill_color(241, 245, 249)  # لون الصفوف المتبادلة، وإلا يبقى لون الترويسة الداكن
-        headings_style = FontFace(emphasis="BOLD", color=(255, 255, 255), fill_color=(30, 41, 59))
+        pdf.set_text_color(*self.PDF_INK)
+        pdf.set_draw_color(*self.PDF_RULE)
+        pdf.set_line_width(0.2)
         with pdf.table(
-            text_align="RIGHT",
-            headings_style=headings_style,
-            cell_fill_color=(248, 250, 252),
-            cell_fill_mode="ROWS",
+            text_align="RIGHT" if rtl else "LEFT",
+            headings_style=FontFace(emphasis="BOLD", color=(255, 255, 255), fill_color=self.PDF_PINE),
+            cell_fill_color=self.PDF_PAPER,
+            cell_fill_mode="EVEN_ROWS",
+            borders_layout="HORIZONTAL_LINES",
+            col_widths=self._pdf_widths(order([str(h) for h in headers]), [order(list(r)[:len(headers)] + [""] * (len(headers) - len(r))) for r in rows[:100]]),
             line_height=7,
             padding=2,
         ) as tbl:
             h_row = tbl.row()
-            for h in rtl_headers:
+            for h in order([str(h) for h in headers]):
                 h_row.cell(h if h else " ")
             for row in rows[:500]:
                 r_obj = tbl.row()
-                row_list = list(row)
-                if len(row_list) < len(headers):
-                    row_list.extend([""] * (len(headers) - len(row_list)))
-                for val in reversed(row_list[:len(headers)]):
+                cells = list(row)[:len(headers)]
+                for val in order(cells + [""] * (len(headers) - len(cells))):
                     # الخط العربي لا يحتوي الرموز التعبيرية، ووجودها يخرّب ترتيب الأرقام المجاورة
-                    txt = "" if val is None else re.sub(r"[\U00010000-\U0010ffff\u2600-\u27bf\u23f3\ufe0f]", "", str(val)).strip()
+                    txt = "" if val is None else self._pdf_text(val)
                     r_obj.cell(txt if txt else " ")
 
     def export_pdf(
@@ -998,20 +1120,16 @@ class StoreAPIBridge:
         headers: List[str],
         rows: List[List[Any]],
         summary: str = "",
+        language: str = "",
     ) -> Dict[str, Any]:
-        """تصدير تقرير احترافي منسق إلى ملف PDF بدعم كامل للغة العربية RTL وهوية العميل"""
+        """تصدير تقرير إلى ملف PDF بلغة الجواب نفسه، أو بلغة الواجهة إذا مش محددة"""
         try:
             orientation = "L" if len(headers or []) > 4 else "P"
-            pdf, safe_title = self._create_branded_pdf(title, orientation=orientation)
+            pdf, safe_title = self._create_branded_pdf(title, orientation=orientation, language=language)
 
             if summary and str(summary).strip():
-                pdf.set_fill_color(241, 245, 249)
-                pdf.set_text_color(30, 41, 59)
-                pdf.set_font("ArabicDoc", "", 11)
-                pdf.multi_cell(0, 7, str(summary).strip(), align="R", fill=True)
-                pdf.ln(4)
-
-            self._write_rtl_pdf_table(pdf, headers, rows)
+                self._pdf_paragraph(pdf, str(summary).strip())
+            self._write_pdf_table(pdf, headers, rows)
 
             filename, out_path = self._resolve_export_path(safe_title, "pdf", prefix="تقرير")
             pdf.output(out_path)
@@ -1019,10 +1137,10 @@ class StoreAPIBridge:
             return {
                 "success": True,
                 "file_path": out_path,
-                "message": f"تم تصدير التقرير بصيغة PDF بنجاح إلى: {filename}"
+                "message": self._say(f"تم تصدير التقرير بصيغة PDF بنجاح إلى: {filename}")
             }
         except Exception as e:
-            return {"success": False, "error": f"فشل تصدير ملف PDF: {str(e)}"}
+            return {"success": False, "error": self._say(f"فشل تصدير ملف PDF: {str(e)}")}
 
     # ==========================
     # 9. حفظ صور الرسوم البيانية (Save As Dialog)
@@ -1065,7 +1183,7 @@ class StoreAPIBridge:
                     root.withdraw()
                     root.attributes("-topmost", True)
                     selected = filedialog.asksaveasfilename(
-                        title="اختر مكان حفظ الرسم البياني",
+                        title=self._say("اختر مكان حفظ الرسم البياني"),
                         initialfile=clean_name,
                         defaultextension=".png",
                         filetypes=[("PNG Image", "*.png"), ("All Files", "*.*")]
@@ -1106,7 +1224,7 @@ class StoreAPIBridge:
     def get_chart_suggestions(self) -> List[str]:
         """استرجاع اقتراحات الرسوم البيانية والمقارنات الذكية المولدة تلقائياً بحسب بيانات المصدر النشط"""
         try:
-            return self.ai.get_dynamic_chart_suggestions()
+            return self._askable(self.ai.get_dynamic_chart_suggestions())
         except Exception as e:
             print(f"[StoreAI] Error getting chart suggestions: {e}")
             return []
@@ -1223,6 +1341,7 @@ class StoreAPIBridge:
         if not items:
             return {"success": False, "error": "لا توجد أصناف منخفضة لتوليد أمر شراء لها."}
         headers = ["الصنف", "الكود", "الفرع", "الرصيد الحالي", "السحب اليومي", "كمية الطلب المقترحة", "تكلفة الوحدة", "إجمالي الصنف"]
+        headers = [self._say(h) for h in headers]
         rows = [
             [
                 it.get("product_name", ""),
@@ -1236,22 +1355,22 @@ class StoreAPIBridge:
             ]
             for it in items
         ]
-        return self.export_excel(f"امر_شراء_توريد_{po['coverage_days']}_يوم", headers, rows)
+        return self.export_excel(self._say(f"امر_شراء_توريد_{po['coverage_days']}_يوم"), headers, rows)
 
     def export_reorder_po_pdf(self, coverage_days: int = 14) -> Dict[str, Any]:
         po = self.get_reorder_po(coverage_days=coverage_days)
         items = po.get("items", [])
         if not items:
             return {"success": False, "error": "لا توجد أصناف منخفضة لتوليد أمر شراء لها."}
-        headers = ["الصنف", "الفرع", "الرصيد", "الكمية المطلوبة", "تكلفة الوحدة", "الإجمالي التقديري"]
+        headers = [self._say(h) for h in ("الصنف", "الفرع", "الرصيد", "الكمية المطلوبة", "تكلفة الوحدة", "الإجمالي التقديري")]
         rows = [
             [
                 it.get("product_name", ""),
                 it.get("branch_name", ""),
                 it.get("current_qty", 0),
                 it.get("suggested_order_qty", 0),
-                it.get("cost_price") if it.get("cost_price") is not None else "-",
-                it.get("estimated_line_cost") if it.get("estimated_line_cost") is not None else "-",
+                self._pdf_number(it.get("cost_price")),
+                self._pdf_number(it.get("estimated_line_cost")),
             ]
             for it in items
         ]
@@ -1259,9 +1378,9 @@ class StoreAPIBridge:
         tot_cost = po.get("estimated_total_cost", 0)
         summary = (
             f"طلب شراء توريدي لتغطية {po['coverage_days']} يوم | عدد الأصناف: {po['total_items']} | "
-            f"إجمالي الوحدات: {po['total_units_to_order']} | التكلفة التقديرية: {tot_cost} {curr}".strip()
+            f"إجمالي الوحدات: {po['total_units_to_order']} | التكلفة التقديرية: {self._pdf_number(tot_cost)} {curr}".strip()
         )
-        return self.export_pdf(f"أمر شراء موردين (تغطية {po['coverage_days']} يوم)", headers, rows, summary=summary)
+        return self.export_pdf(self._say(f"أمر شراء موردين (تغطية {po['coverage_days']} يوم)"), headers, rows, summary=self._say(summary))
 
     def export_executive_brief_pdf(self) -> Dict[str, Any]:
         """تصدير التقرير التنفيذي الدوري الشامل بضغطة زر"""
@@ -1273,84 +1392,56 @@ class StoreAPIBridge:
             brief = self.commercial.gather_executive_brief_data(self.dc, self.ai, charts=charts_data, kpi_cards=cards, hide_costs=locked)
             curr = brief.get("currency_symbol", "")
 
-            pdf, _ = self._create_branded_pdf("التقرير التنفيذي الدوري الشامل", orientation="P")
+            say = self._say
+            pdf, _ = self._create_branded_pdf(say("التقرير التنفيذي الدوري الشامل"), orientation="P")
 
-            # 1. أبرز النتائج التنفيذية
-            pdf.set_font("ArabicDoc", "B", 12)
-            pdf.set_text_color(15, 23, 42)
-            number = iter(("أولاً", "ثانياً", "ثالثاً", "رابعاً", "خامساً"))  # a section without data is skipped
-            pdf.cell(0, 8, f"{next(number)}: الملخص التنفيذي وأبرز المؤشرات", new_x="LMARGIN", new_y="NEXT", align="R")
-            pdf.set_fill_color(241, 245, 249)
-            pdf.set_text_color(30, 41, 59)
-            pdf.set_font("ArabicDoc", "", 10.5)
-            hl_lines = brief.get("highlights", [])
+            # 1. أبرز النتائج
+            self._pdf_heading(pdf, say("الملخص التنفيذي وأبرز المؤشرات"))
+            lines = [say(h) for h in brief.get("highlights", [])]
             if locked:
-                hl_lines = hl_lines + ["ملاحظة: وضع خصوصية المدير مفعل؛ أرقام التكلفة والأرباح مخفية في هذا المستند."]
-            if hl_lines:
-                pdf.multi_cell(0, 7, "\n".join(f"• {h}" for h in hl_lines), align="R", fill=True)
-                pdf.ln(3)
+                lines.append(say("ملاحظة: وضع خصوصية المدير مفعل؛ أرقام التكلفة والأرباح مخفية في هذا المستند."))
+            if lines:
+                self._pdf_paragraph(pdf, "\n".join(f"• {h}" for h in lines))
 
             # 2. مقارنة الفترات
             comp = brief.get("period_comparison", {})
             if comp.get("has_comparison"):
-                pdf.set_font("ArabicDoc", "B", 12)
-                pdf.set_text_color(15, 23, 42)
-                pdf.cell(0, 8, f"{next(number)}: مقارنة الأداء الدوري", new_x="LMARGIN", new_y="NEXT", align="R")
-                wk = comp["weekly"]
-                mo = comp["monthly"]
-                comp_rows = [
-                    ["الأسبوع الأخير vs السابق", f"{wk['current']:,.2f} {curr}".strip(), f"{wk['previous']:,.2f} {curr}".strip(), f"{wk['delta_pct']:+.1f}%" if wk.get("delta_pct") is not None else "-"],
-                    ["آخر 30 يوم vs السابق", f"{mo['current']:,.2f} {curr}".strip(), f"{mo['previous']:,.2f} {curr}".strip(), f"{mo['delta_pct']:+.1f}%" if mo.get("delta_pct") is not None else "-"],
-                ]
-                self._write_rtl_pdf_table(pdf, ["الفترة", "الفترة الحالية", "الفترة السابقة", "نسبة التغير"], comp_rows)
-                pdf.ln(3)
+                self._pdf_heading(pdf, say("مقارنة الأداء الدوري"))
+                amount = lambda v: say(f"{v:,.2f} {curr}".strip())  # noqa: E731
+                change = lambda p: f"{p['delta_pct']:+.1f}%" if p.get("delta_pct") is not None else "-"  # noqa: E731
+                comp_rows = [[say(label), amount(p["current"]), amount(p["previous"]), change(p)]
+                             for label, p in (("الأسبوع الأخير vs السابق", comp["weekly"]), ("آخر 30 يوم vs السابق", comp["monthly"]))]
+                self._write_pdf_table(pdf, [say(h) for h in ("الفترة", "الفترة الحالية", "الفترة السابقة", "نسبة التغير")], comp_rows)
+                pdf.ln(5)
 
-            # 3. أعلى الأصناف طلباً وتوزيع الأقسام (إن توفرت)
+            # 3. أعلى الأصناف أو أكبر المجموعات
             top_p = brief.get("charts", {}).get("top_products", {})
             if top_p.get("labels") and top_p.get("data"):
-                pdf.set_font("ArabicDoc", "B", 12)
-                pdf.set_text_color(15, 23, 42)
-                pdf.cell(0, 8, f"{next(number)}: {top_p.get('title') or 'أعلى الأصناف حركةً ومبيعاً'}", new_x="LMARGIN", new_y="NEXT", align="R")
-                top_rows = [[lbl, val] for lbl, val in list(zip(top_p["labels"], top_p["data"]))[:8]]
-                self._write_rtl_pdf_table(pdf, ["الاسم" if top_p.get("title") else "الصنف", "الإجمالي / الكمية"], top_rows)
-                pdf.ln(3)
+                self._pdf_heading(pdf, say(top_p.get("title") or "أعلى الأصناف حركةً ومبيعاً"))
+                top_rows = [[lbl, f"{val:,.10g}"] for lbl, val in list(zip(top_p["labels"], top_p["data"]))[:8]]
+                self._write_pdf_table(pdf, [say("الاسم" if top_p.get("title") else "الصنف"), say("الإجمالي / الكمية")], top_rows)
+                pdf.ln(5)
 
-            # 4. تنبيهات رادار التدقيق
+            # 4. ملاحظات التدقيق
             alerts = brief.get("audit", {}).get("alerts", [])[:8]
             if alerts:
-                pdf.set_font("ArabicDoc", "B", 12)
-                pdf.set_text_color(15, 23, 42)
-                pdf.cell(0, 8, f"{next(number)}: أهم تنبيهات رادار التدقيق الذكي", new_x="LMARGIN", new_y="NEXT", align="R")
-                al_rows = [
-                    [
-                        a.get("badge", ""),
-                        a.get("title", ""),
-                        "مخفي بوضع الموظف" if (locked and a.get("type") in ("pricing_loss", "dead_stock")) else a.get("detail", ""),
-                    ]
-                    for a in alerts
-                ]
-                self._write_rtl_pdf_table(pdf, ["التنبيه", "الصنف / البند", "التفاصيل المالية"], al_rows)
-                pdf.ln(3)
+                self._pdf_heading(pdf, say("أهم تنبيهات رادار التدقيق الذكي"))
+                hidden = lambda a: locked and a.get("type") in ("pricing_loss", "dead_stock")  # noqa: E731
+                al_rows = [[say(a.get("badge", "")), a.get("title", "") if a.get("type") in ("pricing_loss", "dead_stock") else say(a.get("title", "")),
+                            say("مخفي بوضع الموظف" if hidden(a) else a.get("detail", ""))] for a in alerts]
+                self._write_pdf_table(pdf, [say(h) for h in ("التنبيه", "الصنف / البند", "التفاصيل المالية")], al_rows)
+                pdf.ln(5)
 
-            # 5. خطة إعادة التوريد العاجلة
+            # 5. شو لازم ينطلب
             po_items = brief.get("reorder_po", {}).get("items", [])[:10]
             if po_items:
-                pdf.set_font("ArabicDoc", "B", 12)
-                pdf.set_text_color(15, 23, 42)
-                pdf.cell(0, 8, f"{next(number)}: أولويات إعادة التوريد (تغطية 14 يوم)", new_x="LMARGIN", new_y="NEXT", align="R")
-                po_rows = [
-                    [
-                        it.get("product_name", ""),
-                        it.get("branch_name", ""),
-                        it.get("current_qty", 0),
-                        it.get("suggested_order_qty", 0),
-                        "••••" if locked else (it.get("estimated_line_cost") if it.get("estimated_line_cost") is not None else "-"),
-                    ]
-                    for it in po_items
-                ]
-                self._write_rtl_pdf_table(pdf, ["الصنف", "الفرع", "المتبقي", "طلب مقترح", "التكلفة التقديرية"], po_rows)
+                self._pdf_heading(pdf, say("أولويات إعادة التوريد (تغطية 14 يوم)"))
+                cost = lambda it: "••••" if locked else self._pdf_number(it.get("estimated_line_cost"))  # noqa: E731
+                po_rows = [[it.get("product_name", ""), say(it.get("branch_name", "")) if it.get("branch_name") == "الفرع الرئيسي" else it.get("branch_name", ""),
+                            it.get("current_qty", 0), it.get("suggested_order_qty", 0), cost(it)] for it in po_items]
+                self._write_pdf_table(pdf, [say(h) for h in ("الصنف", "الفرع", "المتبقي", "طلب مقترح", "التكلفة التقديرية")], po_rows)
 
-            filename, out_path = self._resolve_export_path("التقرير_التنفيذي_الدوري", "pdf", prefix="تنفيذي")
+            filename, out_path = self._resolve_export_path(say("التقرير_التنفيذي_الدوري"), "pdf", prefix="تنفيذي")
             pdf.output(out_path)
             self._open_file_safe(out_path)
             return {

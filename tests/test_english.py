@@ -44,7 +44,7 @@ def test_arabic_question_keeps_arabic_answer(shop):
 
 
 def test_stored_names_are_not_translated():
-    assert text_to_english("الأعلى في صافي المبيعات: فرع المبيعات (5 د.أ).", stored=["فرع المبيعات"]) == "Highest net sales: فرع المبيعات (5 JOD)."
+    assert text_to_english("الأعلى في صافي المبيعات: فرع المبيعات (5 د.أ).", stored=["فرع المبيعات"]) == "Highest net sales: \u2068فرع المبيعات\u2069 (5 JOD)."
 
 
 def test_language_of_a_question():

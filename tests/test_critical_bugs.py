@@ -33,9 +33,9 @@ class TestCriticalBugs(unittest.TestCase):
         self.assertEqual(missing, [], f"Missing SVG <symbol> definitions: {missing}")
 
     def test_low_stock_urgency_threshold_order(self):
-        """estDays > 7 purple tier must be reachable (checked before estDays > 3)."""
+        """estDays > 7 tier must be reachable (checked before estDays > 3)."""
         m = re.search(
-            r"let urgencyStyle =[\s\S]*?else if \(!isOut && estDays > \d+\)\s*\{[\s\S]*?\}",
+            r"let urgencyClass =[\s\S]*?(?:else if \(!isOut && estDays > \d+\)\s*\{[\s\S]*?\}\s*){2}",
             self.app_js,
         )
         self.assertIsNotNone(m, "Urgency threshold block not found in renderLowStockTable")
@@ -43,7 +43,7 @@ class TestCriticalBugs(unittest.TestCase):
         node_script = (
             "function evalStyle(isOut, estDays) {\n"
             + block
-            + "\nreturn urgencyStyle;\n}\n"
+            + "\nreturn urgencyClass;\n}\n"
             "console.log(JSON.stringify({\n"
             "  out: evalStyle(true, 10),\n"
             "  urgent: evalStyle(false, 2),\n"
@@ -59,10 +59,7 @@ class TestCriticalBugs(unittest.TestCase):
         )
         import json
         res = json.loads(proc.stdout.strip())
-        self.assertIn("#ff453a", res["out"])
-        self.assertIn("#ff453a", res["urgent"])
-        self.assertIn("#ff9f0a", res["mid"])
-        self.assertIn("#af52de", res["safe"])
+        self.assertEqual(res, {"out": "tag-out", "urgent": "tag-out", "mid": "tag-soon", "safe": "tag-fine"})
 
     def test_filter_low_stock_matches_code_category_and_branch(self):
         """filterLowStock must match product_code, code, sku, category_name, and branch_name."""

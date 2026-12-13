@@ -6,12 +6,21 @@ finished answer is turned into English afterwards. Names stored in the data are 
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
+from backend.ai.english_labels import LABELS, UNITS
+
 ARABIC = re.compile(r"[؀-ۿ]")
 
 
-def is_english(text: str) -> bool:
+_ENGLISH_START = re.compile(r"\s*(?:what|which|who|how|why|when|where|is|are|do|does|did|show|list|give|tell|compare|total|average|sum|number|count|sales|profit|revenue|draw|plot|top|best|worst|highest|"
+                            r"lowest|most|least|stock|price|find|can|could|should)\b", re.IGNORECASE)
+
+
+def is_english(text: str, interface: str = "ar") -> bool:
+    """The language of a question. A question that starts in English may hold Arabic names, and one without any words follows the interface."""
     latin, arabic = len(re.findall(r"[A-Za-z]{2,}", text or "")), len(re.findall(r"[؀-ۿ]{2,}", text or ""))
-    return latin > 1 and arabic == 0 or (latin == 1 and arabic == 0 and len(text.split()) == 1)
+    if arabic:
+        return bool(_ENGLISH_START.match(text))
+    return interface == "en" or latin > 1 or (latin == 1 and len(text.split()) == 1)
 
 
 # ---------------------------------------------------------------- the question
@@ -139,6 +148,13 @@ def question_to_arabic(prompt: str, goods: bool = False) -> str:
     return words or prompt
 
 
+def item_question(prompt: str) -> str:
+    """"How is X doing?" as the Arabic question about one item, anything else as it is."""
+    asked = re.fullmatch(r"\s*how (?:is|are) (.+?) doing\W*", prompt, re.IGNORECASE)
+    margin = re.fullmatch(r"\s*what(?:'s| is) the profit margin (?:of|on|for) (.+?)[\s?.]*", prompt, re.IGNORECASE)
+    return f"شو وضع الصنف {asked[1]}" if asked else f"شو هامش ربح الصنف {margin[1]}" if margin else prompt
+
+
 # ---------------------------------------------------------------- the answer
 _MONTHS = "January February March April May June July August September October November December".split()
 
@@ -157,6 +173,9 @@ def _span(text: str) -> str:
     days = re.search(r"\d+", text)
     return f"last {days[0]} days" if days else "period asked about"
 
+
+# names of columns and cards as a whole, the longest first
+_WHOLE = [(rf"{re.escape(a)}(?!\w)", LABELS[a]) for a in sorted(LABELS, key=len, reverse=True)] + [(rf"(?<=\d ){re.escape(a)}(?!\w)", UNITS[a]) for a in sorted(UNITS, key=len, reverse=True)]
 
 _PHRASES = [
     # the AI's opinion, the reasons and the advice
@@ -200,10 +219,16 @@ _PHRASES = [
     (r"أكبر نزول كان من ", "The biggest drop was in "), (r"أكبر زيادة كان من ", "The biggest rise was in "),
     (r"أعلى شهر (.*?)، وآخر شهر مكتمل (.*?)، واللي قبله ", r"best month \1, last complete month \2, the month before it "),
     (r"انتبه: بيانات الفترة الأقدم بتبلش من (\S+?)، فهي مش كاملة\.", r"Note: the data of the earlier period starts on \1, so it is not complete."),
-    (r"تحليل السؤال من بياناتك", "Analysis from your data"), (r"أقرب أرقام لسؤالك", "The closest numbers to your question"),
+    (r"وضع الصنف: ", "How it is doing: "), (r"هذه أرقام الصنف من بياناتك\. القرار إلك، لأن البيانات ما فيها سبب بطء البيع أو سرعته\.", "These are the item's numbers from your data. The decision is yours: the data does not say why it sells slowly or fast."),
+    (r"📋 الوضع الحالي", "📋 Now"), (r"🧾 المبيعات(?=$)", "🧾 Sales"), (r"⏳ سرعة التصريف", "⏳ How fast it sells"), (r"💡 خيارات", "💡 Options"), (r"💰 الربح(?=$)", "💰 Profit"),
+    (r"انباع منه (\S+) قطعة بكل الفترة المسجلة، منها (\S+) بآخر 30 يوم\.", r"\1 units were sold over all recorded data, \2 of them in the last 30 days."), (r"آخر بيع كان (\S+?)\.", r"The last sale was on \1."),
+    (r"على سرعة بيع آخر 30 يوم، الكمية بتكفي حوالي (\S+) (شهر|يوم)\.", lambda m: f"At the pace of the last 30 days, the stock lasts about {m[1]} {'months' if m[2] == 'شهر' else 'days'}."),
+    (r"ما انباع منه إشي بآخر 30 يوم، وضايل (\S+) قطعة\.", r"Nothing was sold in the last 30 days, and \1 units are left."), (r"لا تطلب كمية جديدة هلأ\.", "Do not order more now."),
+    (r"أكثر فرع باعه هو (.*?) \((\S+) قطعة\)، فممكن تنقل الكمية إله\.", r"The branch that sold most is \1 (\2 units), so the stock could be moved there."), (r"وإذا بدك تعمل عرض، راجع سعر التكلفة قبل ما تنزّل السعر\.", "If you plan an offer, check the cost price before lowering the price."),
+    (r"نصائح مبنية على أرقام المحل", "Advice from your numbers"), (r"تحليل السؤال من بياناتك", "Analysis from your data"), (r"أقرب أرقام لسؤالك", "The closest numbers to your question"),
     (r"ما قدرت أجاوب على سؤالك بالضبط\. هاي أقرب أرقام من بياناتك:", "I could not answer your question exactly. These are the closest numbers in your data:"),
     (r"تحليل الـAI", "AI analysis"), (r"الـAI فهم السؤال، والأرقام محسوبة", "understood by AI, numbers calculated"), (r"📉 التغيّر", "📉 Change"), (r"📈 التغيّر", "📈 Change"), (r"المجموع (?=\d)", "Total "),
-    (r"بند وصل حد إعادة الطلب أو نزل تحته\. الأقل كمية:", "items reached the reorder level or went below it. Lowest quantities:"),
+    (r"بند وصل حد إعادة الطلب أو نزل تحته\. القائمة مرتبة من الأقل كمية\.", "items reached the reorder level or went below it, the lowest quantity first."),
     # whole sentences
     (r"ما قدرت أفهم السؤال بشكل كافٍ لأعطيك رقماً موثوقاً، فما رح أخمّن\.", "I did not understand the question well enough to give a number you can rely on, so I will not guess."),
     (r"ما فهمت شو المطلوب من بيانات المحل، فما رح أخمّن\.", "I did not understand what you need from the data, so I will not guess."),
@@ -270,6 +295,7 @@ _PHRASES = [
     (r"على الأقل ", "at least "), (r"على الأكثر ", "at most "), (r"أكثر من ", "more than "), (r"أقل من ", "less than "),
     (r"،? و(?=\d+ غيرها)", " and "), (r"(\d+) غيرها", r"\1 more"), (r"مقارنة بـ", "compared with"),
     # labels
+    *_WHOLE,
     (r"التاريخ", "date"), (r"اسم المنتج(?: / القطعة)?", "item name"), (r"اسم الفرع", "branch name"), (r"قيمة الفاتورة", "invoice value"), (r"حد إعادة الطلب", "reorder level"), (r"الكمية المتوفرة", "available quantity"), (r"الكمية", "quantity"),
     (r"إجمالي الكمية / المخزون", "total quantity"), (r"عدد الأصناف المشمولة", "number of items"), (r"متوسط سعر الصنف", "average item price"), (r"الفروع والمواقع المشمولة", "branches covered"), (r"مواقع", "locations"), (r"صنفاً", "items"),
     (r"كشف تنبيهات النواقص وإعادة التوريد \(Reorder Alerts\)", "Low stock report"),(r"تقرير جاهز من البيانات", "ready report from the data"), (r"السعر", "price"), (r"الكل", "all"),
@@ -287,7 +313,7 @@ _PHRASES = [
     (r"قائمة ", "List of "), (r" حسب ", " by "), (r"يوم الأسبوع", "weekday"), (r"نوع الزبون", "customer type"), (r"مدينة الزبون", "customer city"), (r"طريقة الدفع", "payment method"), (r"رقم الفاتورة", "invoice number"),
     (r"رقم الهاتف", "phone number"), (r"رقم الزبون", "customer number"), (r"تاريخ البيع", "sale date"), (r"آخر بيع", "last sale"), (r"النتيجة المباشرة", "Direct result"), (r"محسوب مباشرة من البيانات", "calculated directly from the data"),
     (r"لا يوجد جواب", "no answer"), (r"العدد بدون تكرار", "different values"), (r"النسبة", "share"), (r"من أصل", "out of"), (r"مجموع ", "total "), (r"متوسط ", "average "), (r"أعلى ", "highest "), (r"أقل ", "lowest "),
-    (r"عدد ", "number of "), (r"العدد", "Count"), (r"باليوم", "per day"), (r"بالشهر", "per month"), (r"بالسنة", "per year"),
+    (r"عدد ", "number of "), (r"العدد \((.*?)\)", r"number of \1"), (r"العدد", "Count"), (r"باليوم", "per day"), (r"بالشهر", "per month"), (r"بالسنة", "per year"),
     (r"الكفالة", "warranty"), (r"المدير", "manager"), (r"المواصفات", "specifications"), (r"الموقع", "location"), (r"الموظف", "employee"), (r"القسم", "department"), (r"التصنيف", "category"), (r"الصنف", "item"), (r"الزبون", "customer"),
     (r"الماركة", "brand"), (r"المدينة", "city"), (r"الشهر", "month"), (r"اليوم", "day"), (r"السنة", "year"), (r"الساعة", "hour"), (r"المقاس", "size"), (r"اللون", "color"), (r"الفترة السابقة", "previous period"),
     (r"الفترة الحالية", "current period"), (r"الفترة", "period"), (r"الفرع", "branch"), (r"الفرق", "difference"), (r"القيمة", "value"), (r"الخصم", "discount"), (r"المخزون", "stock"), (r"الربح", "profit"), (r"المبيعات", "sales"),
@@ -297,6 +323,11 @@ _PHRASES = [
 ]
 _COMPILED = [(re.compile(rf"(?<!\w)(?:{a})" if ARABIC.match(a) else a), b) for a, b in _PHRASES]  # never from the middle of a word
 _MARK = re.compile(r"§(\d+)§")
+
+
+def isolated(name: str) -> str:
+    """An Arabic name inside an English line, marked so that the numbers beside it keep their place on the screen."""
+    return f"\u2068{name}\u2069" if ARABIC.search(name) else name
 
 
 def text_to_english(text: Any, names: Optional[Dict[str, str]] = None, stored: Iterable[str] = ()) -> Any:
@@ -314,8 +345,10 @@ def text_to_english(text: Any, names: Optional[Dict[str, str]] = None, stored: I
         text = re.sub(rf"(?<!\w){re.escape(arabic)}(?!\w)", lambda m, s=shown[arabic]: keep(s), text)
     for pattern, english in _COMPILED:
         text = pattern.sub(english, text)
+    text = text.replace("،", ",").replace("؟", "?")
     for _ in range(3):  # a kept text may sit inside another
-        text = _MARK.sub(lambda m: kept[int(m[1])], text)
+        alone = bool(_MARK.fullmatch(text))
+        text = _MARK.sub(lambda m: kept[int(m[1])] if alone else isolated(kept[int(m[1])]), text)
     text = re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m[1] + m[2].upper(), text)
     text = re.sub(r"\b([a-z]{3,}) \1\b", r"\1", text, flags=re.IGNORECASE)  # the total of "total amount"
     return re.sub(r"[ \t]{2,}", " ", text).strip()
@@ -326,7 +359,7 @@ SUGGESTED = {
     "قارن مبيعات هالشهر مع الشهر الماضي": "Compare sales of this month with last month", "قارن مبيعات هذا الشهر بالشهر السابق": "Compare sales of this month with last month",
     "ليش نزلت المبيعات؟": "Why did sales drop?", "شو أكثر صنف مبيعاً؟": "What is the best selling product?", "كم عدد الأصناف بكل قسم؟": "How many products by department?",
     "مبيعات كل فرع": "Sales by branch", "أقل صنف مبيعاً": "What is the least selling product?", "شو الأصناف اللي ما انباعت آخر 30 يوم؟": "Which products did not sell in the last 30 days?",
-    "كشف النواقص": "Which products are low in stock?", "كم متوسط قيمة الفاتورة؟": "What is the average invoice value?", "مبيعات كل شهر": "Sales by month",
+    "كشف النواقص": "Which products are low in stock?", "مبيعات كل قسم": "Sales by department", "أعلى فاتورة عنا": "What is the largest invoice?", "تقرير جرد شامل": "Show all stock", "شو بتنصحني؟": "What do you advise?", "المبيعات حسب الشهر": "Sales by month", "أكثر الأصناف مبيعاً": "Best selling products", "المبيعات حسب طريقة الدفع": "Sales by payment method", "المبيعات حسب يوم الأسبوع": "Sales by weekday", "كم متوسط قيمة الفاتورة؟": "What is the average invoice value?", "مبيعات كل شهر": "Sales by month",
     "شو أكثر صنف مبيعاً آخر 30 يوم؟": "Best selling product in the last 30 days", "قيمة المخزون": "Stock value", "كم ربحنا الشهر الماضي؟": "What was our profit last month?",
     "ارباح كل فرع": "Profit by branch", "شو أكثر يوم بعنا فيه؟": "What was the best day for sales?", "كم مبيعات آخر 7 أيام؟": "Sales in the last 7 days",
 }

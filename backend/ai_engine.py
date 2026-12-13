@@ -70,7 +70,7 @@ class StoreAIEngine:
             chat_fn=lambda llama, **kw: self._safe_chat_completion(llama, **kw),
             sanitize_fn=lambda sql, d=None: self._sanitize_sql_for_execution(sql, dialect=d),
             retry_sql_fn=lambda p, sql, err: self.retry_sql_with_llm(p, sql, err),
-            metrics=self.metrics,
+            metrics=self.metrics, any_table=self.any_table,
         )
         self.formatter = ReportFormatter(currency_fn=lambda: self.detect_currency_symbol(), examples_fn=self.example_questions, is_shop_fn=lambda: not self.any_table.covers_everything())
         self.analyst = Analyst(self.runtime.ask, self.metrics, self.any_table)
@@ -256,7 +256,7 @@ class StoreAIEngine:
         if report is None:
             last_shop = None if (self.last_metric_spec or {}).get("table") else self.last_metric_spec
             shop = not self.any_table.covers_everything()  # otherwise a price list of teeth would pass for goods
-            english = is_english(user_prompt)
+            english = is_english(user_prompt, self.ui_language)
             answer = self.metrics.answer(user_prompt, last_shop, currency) if shop and not english else None
             if shop and english:
                 tries = dict.fromkeys(question_to_arabic(user_prompt, goods) for goods in (False, True))
@@ -273,7 +273,7 @@ class StoreAIEngine:
         if report is None:
             report = self._answer_unknown(user_prompt, resolved_prompt)
 
-        if is_english(user_prompt):
+        if is_english(user_prompt, self.ui_language):
             report = self.in_english(report)
         self.conversation_history.append({
             "user": user_prompt,
@@ -282,6 +282,8 @@ class StoreAIEngine:
             "sql": report["sql"],
         })
         return report
+
+    ui_language = "ar"  # of the interface, for questions without words
 
     def in_english(self, report: Dict[str, Any]) -> Dict[str, Any]:
         spec = self.last_metric_spec or {}
@@ -297,7 +299,7 @@ class StoreAIEngine:
 
     def _answer_unknown(self, user_prompt: str, resolved_prompt: str) -> Dict[str, Any]:
         """Questions outside the metric vocabulary."""
-        if is_english(user_prompt) and not self.any_table.covers_everything() and "كشف النواقص" in question_to_arabic(user_prompt):
+        if is_english(user_prompt, self.ui_language) and not self.any_table.covers_everything() and "كشف النواقص" in question_to_arabic(user_prompt):
             resolved_prompt = "كشف النواقص"
         intent = self.analyze_arabic_intent(resolved_prompt)
         note = GREETING_REPLY if is_greeting(user_prompt) else self.metrics.missing_data_note(user_prompt)

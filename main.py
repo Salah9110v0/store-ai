@@ -101,13 +101,13 @@ def main():
 
         # إنشاء النافذة الحديثة (تبدأ في وضع ملء الشاشة Maximized افتراضياً)
         window = webview.create_window(
-            title="نظام إدارة المتاجر الذكي | مساعد المدير العام بالذكاء الاصطناعي (AI Store Manager)",
+            title="Store AI",
             url=html_file,
             js_api=bridge,
             width=1440,
             height=900,
             min_size=(1080, 700),
-            background_color="#080a0f",
+            background_color="#15231D" if bridge.ui.data.get("theme") == "dark" else "#E8EFE9",
             easy_drag=True,
             maximized=True
         )

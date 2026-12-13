@@ -2,6 +2,7 @@
 import re
 from typing import Any, Dict, List, Optional
 
+from backend.ai.english import item_question
 from backend.ai.intent_analyzer import normalize_arabic
 
 ADVICE_WORDS = [normalize_arabic(w) for w in (
@@ -33,6 +34,7 @@ _ABOUT_ITEM = re.compile(
 
 def build_item_report(db: Any, metrics: Any, prompt: str, currency: str = "") -> Optional[Dict[str, Any]]:
     """Stock, sales and last sale of the one item the question names, with the choices they leave open."""
+    prompt = item_question(prompt)
     asked = _ABOUT_ITEM.match(prompt)
     if not asked:
         return None

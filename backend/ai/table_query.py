@@ -259,7 +259,8 @@ class TableQueryEngine:
         out: Dict[str, str] = {}
         for label, name in [(t.title, t.name_text) for t in self.tables()] + [(c.label, _full(c.name)) for t in self._tables for c in t.columns]:
             if label != name:
-                out.setdefault(label, name if name.isupper() else name.lower())
+                for shown in (label, re.sub(r"(?<!\w)ال", "", label)):  # "وضع عضو" beside "وضع العضو"
+                    out.setdefault(shown, name if name.isupper() else name.lower())
         return out
 
     def foreign_texts(self) -> List[str]:
@@ -331,6 +332,7 @@ class TableQueryEngine:
     # -------------------------------------------------------------- reading the question
     def answer(self, prompt: str, last: Optional[Dict[str, Any]] = None, currency: str = "") -> Optional[Dict[str, Any]]:
         """Return sql/columns/rows/summary for the question, or None when a part of it is not understood."""
+        prompt = re.sub(r"^\W*(?:(?:what is|what's|show)\s+)?(?:the\s+)?(?:total\s+)?number of\b", "count", prompt, flags=re.IGNORECASE)
         try:
             found = [s for t in self.tables() if (s := self._parse(t, prompt))]
             if not found and last and last.get("table"):
@@ -1049,7 +1051,10 @@ class TableQueryEngine:
             out[:0] = [f"{word} {plain_measure(numbers[0].label)}"]
             out += [f"{word} {plain_measure(numbers[0].label)} حسب {g.label}" for g in groups[:2]] + [f"أعلى {re.sub('^ال', '', numbers[0].label)}"]
             out += [f"{word} {plain_measure(numbers[0].label)} حسب الشهر"] if table.of("date") else []
-        return [q for q in dict.fromkeys(out) if self.answer(q)][:6]
+        def answers(q: str) -> bool:
+            found = self.answer(q)  # a count must count the rows of this table, not those of a linked one
+            return bool(found) and (not q.startswith("عدد ") or any(alias == found["main"] and label == f"العدد ({table.title})" for alias, label, _ in found["columns"]))
+        return [q for q in dict.fromkeys(out) if answers(q)][:6]
 
 
 def _translated(words: Dict[str, List[str]], text: str) -> Set[str]:
