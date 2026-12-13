@@ -56,7 +56,7 @@ class StoreAPIBridge:
             "title": self.LOCKED_TITLE,
             "scenario": "privacy_locked",
             "source_label": "مقفول",
-            "deep_analysis": "الجواب بيعتمد على أسعار التكلفة أو الأرباح، وهي مخفية بوضع الموظف. افتح وضع المدير برمز الـ PIN واسأل مرة ثانية.",
+            "deep_analysis": "الجواب بيعتمد على أسعار التكلفة أو الأرباح أو الرواتب، وهي مخفية بوضع الموظف. افتح وضع المدير برمز الـ PIN واسأل مرة ثانية.",
         })
         return report
 
@@ -369,7 +369,7 @@ class StoreAPIBridge:
         """تجهيز بيانات الرسوم البيانية المتكيفة مع أي جدول (المبيعات أو الألعاب أو المخزون العام)"""
         charts = self._sales_charts()
         if not charts and not self.ai.metrics.example_questions():
-            charts = self.ai.any_table.charts()
+            charts = self.ai.any_table.charts(hidden=lambda name: self.privacy.is_locked() and self.privacy.is_sensitive_column(name))
         if charts:
             return charts
 

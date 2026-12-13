@@ -199,12 +199,12 @@ class TableQueryEngine:
         return bool(kinds) and not kinds & {"sales", "daily", "stock", "items"}
 
     def _learn(self, words: Dict[str, Any]) -> List[_Table]:
-        from backend.database_mapper import SECRET
+        from backend.database_mapper import is_secret
 
         skip, out, insp = {s.lower() for s in self._skip()}, [], inspect(self.db.engine)
         origin = {(t["name"], c["name"]): str(c["original"]).partition(".")[0] for t in self.db.imported_tables for c in t["columns"] if "." in str(c["original"])}
         for name in insp.get_table_names()[:60]:
-            names = [c["name"] for c in insp.get_columns(name) if not SECRET.search(c["name"])][:80]
+            names = [c["name"] for c in insp.get_columns(name) if not is_secret(c["name"])][:80]
             if name.lower() in skip or not names:
                 continue
             _, sample, err = self.db.execute_query(format_limit_query(f"SELECT {', '.join(map(self.q, names))} FROM {self.q(name)}", 400, self.dialect))
@@ -815,12 +815,12 @@ class TableQueryEngine:
             print(f"[StoreAI] table overview note: {type(e).__name__}: {e}")
             return []
 
-    def charts(self, currency: str = "") -> Optional[Dict[str, Any]]:
+    def charts(self, hidden: Callable[[str], bool] = lambda name: False) -> Optional[Dict[str, Any]]:
         """The three charts of the first page for data without sales: over time, by name, and by group."""
         table = self._main_table()
         if table is None:
             return None
-        amount = next(iter(sorted((c for c in table.of("number") if c.money or not any(forms(w) & {"عدد", "count", "number"} for w in c.words)), key=lambda c: (not c.money, c.rate))), None)
+        amount = next(iter(sorted((c for c in table.of("number") if not hidden(c.name) and (c.money or not any(forms(w) & {"عدد", "count", "number"} for w in c.words))), key=lambda c: (not c.money, c.rate))), None)
         word = "" if amount is None else "متوسط" if amount.rate else "مجموع"
         measure = f"{word} {amount.label}" if amount else f"عدد {table.title}"
         value = f"ROUND({'AVG' if amount.rate else 'SUM'}({self.q(amount.name)}), 2)" if amount else "COUNT(*)"

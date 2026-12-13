@@ -5,6 +5,7 @@ English), declared keys and the values themselves, then writes the result as the
 table_importer makes from a file. The rest of the app never sees the original names.
 """
 import re
+from functools import lru_cache
 from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -19,7 +20,15 @@ from backend.table_importer import (
     ROLE_NAMES, ImportedTable, build_table, full_words, item_list_from_sales, role_of)
 
 OTHER_ROWS, OTHER_TABLES = 100_000, 25  # tables that are not sales or stock are copied only when they are small
-SECRET = re.compile(r"password|passwd|\bpwd\b|\bpass\b|token|secret|salt|\bhash\b|\bpin\b|كلمه (?:سر|مرور)|رقم سري")
+SECRET = re.compile(r"password|passwd|\bpwd\b|\bpass\b|token|secret|\bsalt\b|\bhash\b|\bpin\b|كلمه (?:سر|مرور)|رقم سري")
+
+
+@lru_cache(maxsize=20000)
+def is_secret(name: str) -> bool:
+    """A column of passwords or keys: never shown, whoever asks."""
+    return bool(SECRET.search(full_words(name)) or SECRET.search(str(name).lower()))
+
+
 MAX_ROWS = 2_000_000  # the newest rows of a larger table are read, and the user is told
 KEY_WORDS = {"id", "number", "guid", "code", "key", "fk", "pk", "uid", "uuid", "ref", "رقم", "كود", "رمز", "معرف"}
 NOISE_WORDS = {"tbl", "table", "t", "dbo", "data", "master", "main", "list", "file", "info", "card", "جدول", "ملف", "بطاقه", "بيانات", "قائمه", "دليل"}
@@ -821,7 +830,7 @@ class DatabaseMapper:
             if t in documents or not 0 < t.rows <= min(max_rows, left) or t.has(DEAD_WORDS) or (shop and t.entity in ("product", "category")) or len(out) >= most:
                 continue
             left -= t.rows
-            cols = [c for c in self._useful(t) if not SECRET.search(full_words(c)) and not self._is_empty(t, c)]
+            cols = [c for c in self._useful(t) if not is_secret(c) and not self._is_empty(t, c)]
             if not any(self.role(t, c) or not self._is_number(t, c) for c in cols):
                 continue  # numbers that mean nothing to a person
             frame, origin = self._with_names(t, self._read(t, cols))
@@ -852,7 +861,7 @@ class DatabaseMapper:
             if not words or (whole.lower().startswith(words.lower()) and len(whole) > len(words) + 2):  # "EngID" that leads to Engineers
                 words = whole
             inner = {x: k for x, k in self.links(target).items() if len(k.columns) == 1 and k.target not in (t, target) and self.label_col(k.target)}
-            few = [x for x in self._useful(target) if x not in inner and x not in (label, target.key) and not SECRET.search(full_words(x)) and self._has_letters(target, x)
+            few = [x for x in self._useful(target) if x not in inner and x not in (label, target.key) and not is_secret(x) and self._has_letters(target, x)
                    and len(set(map(str, self.schema.sample(target, x)))) <= 40 and not self._is_empty(target, x)][:4]
             got = self._lookup(frame, [c], link, {"@name": label, **{f"={x}": x for x in few}, **{f"@{x}": x for x in inner}})
             if got["@name"].isna().all():

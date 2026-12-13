@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from functools import lru_cache
 import platform
 import secrets
 import uuid
@@ -165,6 +166,18 @@ class LicenseManager:
         return status
 
 
+_SENSITIVE_WORDS = re.compile(r"\b(?:cost|profit|margin|wholesale|salary|salaries|wages?|payroll|(?:purchase|buy|buying) price|bas(?:ic|e) sales|(?:ال)?(?:راتب|رواتب|اجور|معاش|معاشات))\b")
+
+
+@lru_cache(maxsize=20000)
+def _short_name_is_sensitive(name: str) -> bool:
+    """Cost, profit and pay columns under the shortened names of other programs."""
+    if len(name) > 80:  # a whole query, its columns are looked up one by one
+        return False
+    from backend.table_importer import full_words
+    return bool(_SENSITIVE_WORDS.search(full_words(name)))
+
+
 class PrivacyPinManager:
     """وضع خصوصية المدير (PIN) لإخفاء أسعار التكلفة وهوامش الربح عن الموظفين"""
 
@@ -288,7 +301,7 @@ class PrivacyPinManager:
     @classmethod
     def is_sensitive_column(cls, col_name: str) -> bool:
         low = str(col_name or "").strip().lower()
-        return is_sensitive_column_core(low) or any(tok in low for tok in cls.EXTRA_SENSITIVE_TOKENS)
+        return is_sensitive_column_core(low) or any(tok in low for tok in cls.EXTRA_SENSITIVE_TOKENS) or _short_name_is_sensitive(low if " " in low else str(col_name))
 
     @classmethod
     def sql_reads_sensitive(cls, sql: str, tables: Dict[str, List[str]]) -> bool:
@@ -299,9 +312,11 @@ class PrivacyPinManager:
         text = re.sub(r"'(?:''|[^'])*'", "''", str(sql or "")).lower()
         if cls.is_sensitive_column(text):
             return True
+        used = [cols for name, cols in tables.items() if str(name).lower() in text]
+        if any(cls.is_sensitive_column(c) and re.search(rf"(?<!\w){re.escape(str(c).lower())}(?!\w)", text) for cols in used for c in cols):
+            return True  # names such as CstPrc or BasicSal
         if not re.search(r"(?:\bselect|\bdistinct|\ball|\btop\s*\(?\d+\)?|,|\.)\s*\*", text):
             return False
-        used = [cols for name, cols in tables.items() if str(name).lower() in text]
         return not used or any(cls.is_sensitive_column(c) for cols in used for c in cols)
 
     def mask_low_stock_items(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

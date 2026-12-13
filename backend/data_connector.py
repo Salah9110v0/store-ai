@@ -11,7 +11,7 @@ import sqlalchemy
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import OperationalError
-from backend.database_mapper import database_fingerprint, map_database
+from backend.database_mapper import database_fingerprint, is_secret, map_database
 from backend.table_importer import ImportedTable, import_file
 from backend.app_paths import get_app_root, get_cache_dir, get_default_config_path
 
@@ -511,7 +511,7 @@ class UniversalDataConnector:
 
         with self.engine.connect() as conn:
             for table in table_names:
-                cols = inspector.get_columns(table)
+                cols = [c for c in inspector.get_columns(table) if not is_secret(c["name"])]
                 col_defs = [f"{c['name']} ({str(c['type'])})" for c in cols]
                 schema_lines.append(f"\nجدول: {table}")
                 schema_lines.append(f"  الأعمدة: {', '.join(col_defs)}")
@@ -522,7 +522,7 @@ class UniversalDataConnector:
                     q_tbl = self._quote_identifier(table)
                     sample_sql = f"SELECT TOP 2 * FROM {q_tbl}" if dialect == "mssql" else f"SELECT * FROM {q_tbl} LIMIT 2"
                     res = conn.execute(text(sample_sql))
-                    sample_rows = [dict(r._mapping) for r in res.fetchall()]
+                    sample_rows = [{k: v for k, v in r._mapping.items() if not is_secret(k)} for r in res.fetchall()]
                     if sample_rows:
                         sample_str = json.dumps(sample_rows[:2], ensure_ascii=False, default=str)
                         schema_lines.append(f"  عينة بيانات: {sample_str[:200]}...")
@@ -565,7 +565,7 @@ class UniversalDataConnector:
                     try:
                         s_sql = f"SELECT TOP 3 * FROM {q_t}" if dialect == "mssql" else f"SELECT * FROM {q_t} LIMIT 3"
                         res = conn.execute(text(s_sql))
-                        sample_rows = [dict(r._mapping) for r in res.fetchall()]
+                        sample_rows = [{k: "••••" if is_secret(k) else v for k, v in r._mapping.items()} for r in res.fetchall()]
                     except Exception:
                         pass
                 tables_info.append({
@@ -610,6 +610,9 @@ class UniversalDataConnector:
                     res = conn.execute(text(re.sub(r"(?<!:):(?=\w)", r"\\:", clean_query)))
                     columns = list(res.keys())
                     rows = [dict(row._mapping) for row in res.fetchall()]
+                    for name in filter(is_secret, columns):  # كلمات السر لا تظهر بأي شاشة
+                        for row in rows:
+                            row[name] = "••••"
                     return columns, rows, ""
             except Exception as e:
                 if attempt or engine is self.engine:  # إذا تبدّلت النسخة أثناء السؤال نعيده على الجديدة
