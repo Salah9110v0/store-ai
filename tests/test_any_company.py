@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 import company_databases
+import company_more
 import company_shapes
 from backend.ai.table_query import TableQueryEngine
 from backend.ai_engine import StoreAIEngine
@@ -23,11 +24,14 @@ def engines(tmp_path_factory):
         def open_one(name, kind):
             if (name, kind) not in made:
                 path = str(folder / f"{name}.{'xlsx' if kind == 'excel' else 'db'}")
-                if kind == "excel":
+                more = company_more.DATA.get(name)
+                if kind == "excel" and more is not None:
+                    more.to_excel(path, index=False)
+                elif kind == "excel":
                     company_shapes.write(name, path)
                 else:
                     con = sqlite3.connect(path)
-                    for table, frame in company_databases.DATABASES[name][0].items():
+                    for table, frame in (more or company_databases.DATABASES[name][0]).items():
                         frame.to_sql(table, con, index=False)
                     con.close()
                 config = folder / f"{name}_{kind}.json"
@@ -50,6 +54,31 @@ def test_one_sheet(engines, name, question, expected):
 def test_linked_tables(engines, name, question, expected):
     answer = engines(name, "sqlite").answer(question)
     assert answer and company_shapes.is_right(expected, answer["rows"]), answer and answer["summary"]
+
+
+@pytest.mark.parametrize("name,question,expected", company_more.Q)
+def test_companies_met_later(engines, name, question, expected):
+    kind = "sqlite" if isinstance(company_more.DATA[name], dict) else "excel"
+    answer = engines(name, kind).answer(question)
+    assert answer and company_shapes.is_right(expected, answer["rows"]), answer and answer["summary"]
+
+
+@pytest.mark.parametrize("name,question", [
+    ("workshop", "أكثر عطل مكلف"), ("workshop", "كم سيارة بي ام دخلت؟"), ("workshop", "كم مصروف البنزين؟"), ("charity", "كم وصلنا تبرعات عينية؟"),
+    ("charity", "مين أكثر واحد تطوع؟"), ("library", "كم كتاب ضاع؟"), ("library", "كم كتاب بالإنجليزي؟"), ("hotel", "كم ضيف من إيطاليا؟"),
+    ("hotel", "أكثر غرفة فيها مشاكل"), ("hotel", "كم غرفة فيها مسبح؟")])
+def test_missing_things_are_not_guessed(engines, name, question):
+    kind = "sqlite" if isinstance(company_more.DATA[name], dict) else "excel"
+    answer = engines(name, kind).answer(question)
+    assert answer is None, answer["summary"]
+
+
+def test_model_sql_with_a_value_that_is_not_stored(engines):
+    engine = engines("workshop", "excel")
+    table = engine.tables()[0].name
+    assert engine.model_sql_problem(f"SELECT COUNT(*) FROM [{table}] WHERE [نوع السيارة] = 'سليم'")
+    assert engine.model_sql_problem(f"SELECT COUNT(*) FROM [{table}] WHERE [الفني] IN ('سليم', 'فادي')")
+    assert not engine.model_sql_problem(f"SELECT COUNT(*) FROM [{table}] WHERE [الفني] = 'سليم' AND [حالة الأمر] LIKE '%قطع%'")
 
 
 @pytest.mark.parametrize("question", ["كم موظف متزوج؟", "كم موظف بفرع العقبة؟", "ليش الموظفين زعلانين؟", "كم موظف أعزب بقسم الصيانة؟", "رواتب سنة الجاي"])

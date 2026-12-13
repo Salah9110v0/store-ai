@@ -201,11 +201,14 @@ class StoreAIEngine:
             return one_number and (len(r) > 1 or not any(
                 isinstance(v, (int, float, Decimal)) for row in r for v in row.values()))
 
+        def problem_of(q) -> str:
+            return self.metrics.model_sql_problem(q, prompt, asked) or self.any_table.model_sql_problem(q)
+
         def unusable(r, q) -> bool:
-            return SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(self.metrics.model_sql_problem(q, prompt, asked))
+            return SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(problem_of(q))
 
         if error or unusable(rows, sql):
-            problem = self.metrics.model_sql_problem(sql, prompt, asked)
+            problem = problem_of(sql)
             if error:
                 feedback = error
             elif problem:
@@ -222,7 +225,7 @@ class StoreAIEngine:
                 r_cols, r_rows, r_err = self.db.execute_query(retry_sql)
                 if not r_err and (error or not unusable(r_rows, retry_sql)):
                     sql, columns, rows, error = retry_sql, r_cols, r_rows, r_err
-        if error or not_one_number(rows) or self.metrics.model_sql_problem(sql, prompt, asked) or not any(v is not None for row in rows for v in row.values()):
+        if error or not_one_number(rows) or problem_of(sql) or not any(v is not None for row in rows for v in row.values()):
             return sql, [], [], True
         return sql, columns, rows, True
 

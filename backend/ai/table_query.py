@@ -28,7 +28,7 @@ PLAIN_WORDS = NAME_WORDS | ID_WORDS | DATE_WORDS | set("نوع type kind of the 
 SUM = set("مجموع اجمالي جمع total sum overall altogether".split())
 AVG = set("متوسط معدل وسطي average avg mean".split())
 COUNT = set("كم عدد قديش اديش many count".split())
-HIGH = set("اكثر اعلي اكبر افضل احسن most highest largest biggest top best max maximum greatest".split())
+HIGH = set("انشط اشطر اكثر اعلي اكبر افضل احسن most highest largest biggest top best max maximum greatest".split())
 LOW = set("اقل ادني اصغر اسوا اضعف least lowest smallest fewest min minimum worst bottom".split())
 _PRICES = "سعر مبلغ ايجار رسوم تكلفه"
 # adjective -> (words of the number it speaks about, or "" for the date; True when the largest comes first)
@@ -43,14 +43,17 @@ NOT = set("ما مش مو لم غير بدون not isn didn without never لا".
 LIST = set("مين شو ايش اسماء اسامي قائمه لائحه اعرض اعرضلي ورجيني فرجيني اعطيني هات جيب who what list show display names وين where متي when".split())
 PEOPLE = set("موظف عامل طالب تلميذ مريض عميل زبون معلم مدرس طبيب مشترك عضو مهندس لاعب مدرب ضيف مستاجر".split())
 SHARE = set("نسبه percent percentage share".split())
-PAY = set("""دخلت دخلتنا صرف صرفنا صرفت صرفوا دفع دفعنا دفعت دفعوا انصرف اندفع كلف كلفنا كلفتنا قبض قبضنا حصلنا دخلنا
+PAY = set("""دخلت دخلتنا يدفع تدفع ندفع يصرف نصرف صرف صرفنا صرفت صرفوا دفع دفعنا دفعت دفعوا انصرف اندفع كلف كلفنا كلفتنا قبض قبضنا حصلنا دخلنا
     spent spend pay paid collected earned""".split())
+RECEIVED = set("وصلنا اجانا جمعنا لمينا وصلتنا اجتنا".split())  # money when nothing else in the question arrives
 COMPARE = set("بين قارن قارنلي مقارنه الفرق فرق مقابل compare versus vs difference between".split())
+ORDINALS = {w: n for n, names in enumerate(("اول اولي first", "ثاني ثانيه second", "ثالث ثالثه third", "رابع رابعه fourth", "خامس خامسه fifth", "سادس سادسه sixth",
+                                            "سابع سابعه seventh", "ثامن ثامنه eighth", "تاسع تاسعه ninth", "عاشر عاشره tenth"), 1) for w in names.split()}
 TIME_GROUPS = {"شهر": 7, "شهري": 7, "شهريا": 7, "شهور": 7, "month": 7, "monthly": 7, "سنه": 4, "سنوي": 4, "سنويا": 4, "year": 4,
                "yearly": 4, "يوم": 10, "يومي": 10, "يوميا": 10, "day": 10, "daily": 10}
 FILLER = STOPWORDS | set(
-    """زار زاروا راح راحت راحوا وصل وصلت وصلوا اجا اجت اجوا صار صارت عليه عليهم عليها فيه فيها فيهم اله الها الهم معه معها معهم
-    عنده عندها تسجل تسجلت انعمل اشتغل يعمل يشتغل موجود موجوده موجودين المسجلين مسجلين حاليا الكل جميع بشكل مقدار سجل سجلات
+    """لسا لسه لساته لساتها لساتهم هسا زار زاروا راح راحت راحوا وصل وصلت وصلوا اجا اجت اجوا صار صارت عليه عليهم عليها فيه فيها فيهم اله الها الهم معه معها معهم
+    عند عنده عندها تسجل تسجلت انعمل اشتغل يعمل يشتغل موجود موجوده موجودين المسجلين مسجلين حاليا الكل جميع بشكل مقدار سجل سجلات
     عياده مدرسه شركه مستشفي مكتب معهد جامعه مصنع مطعم فندق نادي جمعيه clinic school company hospital office factory restaurant
     كيلو كغم كغ غرام متر قرش kilo kilos meter
     اخذ اخذت اخذوا ياخذ قدم قدمت قدموا استلم سافر اشترك التحق انضم took take taken
@@ -84,6 +87,7 @@ class _Column:
         self.distinct = 0
         self.values: List[Tuple[str, List[str]]] = []
         self.synonyms: Set[str] = set()
+        self.blanks = 0  # rows where nothing is written
         self.borrowed = False  # came from a linked table, such as the city of the patient of an appointment
 
     def has(self, group: Set[str]) -> bool:
@@ -182,6 +186,24 @@ class TableQueryEngine:
             self._tables = self._learn(words)
         return self._tables
 
+    def model_sql_problem(self, sql: str) -> str:
+        """A query of the model that filters a column by something that is not stored in it."""
+        columns: Dict[str, List[_Column]] = {}
+        for t in self.tables():
+            if t.name.lower() in sql.lower():
+                for c in t.columns:
+                    columns.setdefault(c.name.lower(), []).append(c)
+        name = r"(?:\[([^\]]+)\]|\"([^\"]+)\"|`([^`]+)`|(\w+))"
+        for *names, values in re.findall(name + r"\s*(?:NOT\s+)?(?:LIKE|=|<>|!=|IN)\s*(\(?\s*N?'[^)]*?'(?:\s*,\s*N?'[^']*')*)", sql, re.I):
+            found = columns.get(next(filter(None, names)).lower(), [])
+            if not found or any(c.kind != "text" or c.distinct > MAX_VALUES for c in found):
+                continue
+            for value in re.findall(r"'((?:[^']|'')*)'", values):
+                wanted = normalize_arabic(value.replace("%", " ").replace("_", " ")).strip()
+                if wanted and not any(wanted in normalize_arabic(v.replace("_", " ")) for c in found for v, _ in c.values):
+                    return f"No stored {found[0].name} contains '{value}', so this filter means nothing. Use a column that really holds it, or another condition."
+        return ""
+
     def foreign_texts(self) -> List[str]:
         """Names and values that may need an Arabic word."""
         out = []
@@ -208,7 +230,7 @@ class TableQueryEngine:
             if name.lower() in skip or not names:
                 continue
             _, sample, err = self.db.execute_query(format_limit_query(f"SELECT {', '.join(map(self.q, names))} FROM {self.q(name)}", 400, self.dialect))
-            counts = ", ".join(["COUNT(*) AS n"] + [f"COUNT(DISTINCT {self.q(n)}) AS d{i}" for i, n in enumerate(names)])
+            counts = ", ".join(["COUNT(*) AS n"] + [f"COUNT(DISTINCT {self.q(n)}) AS d{i}, COUNT({self.q(n)}) AS f{i}" for i, n in enumerate(names)])
             _, stats, failed = self.db.execute_query(f"SELECT {counts} FROM {self.q(name)}")
             if err or failed or not sample:
                 continue
@@ -218,7 +240,7 @@ class TableQueryEngine:
                 if not found:
                     continue
                 c = _Column(n)
-                c.distinct, c.kind = int(stats[0][f"d{i}"]), self._kind(c, found)
+                c.distinct, c.kind, c.blanks = int(stats[0][f"d{i}"]), self._kind(c, found), rows - int(stats[0][f"f{i}"])
                 if c.kind == "text" and c.distinct <= MAX_VALUES:
                     _, values, err = self.db.execute_query(f"SELECT DISTINCT {self.q(n)} AS v FROM {self.q(name)} WHERE {self.q(n)} IS NOT NULL")
                     c.values = [] if err else [(str(v["v"]), word_list(v["v"])) for v in values if 0 < len(str(v["v"]).strip()) <= 80]
@@ -410,6 +432,13 @@ class TableQueryEngine:
             elif best is not None:
                 q.role[i] = ("column", best)
                 q.score += 1.5 * min(best_key[0], 1) - 0.3 * best.borrowed
+                if best.kind == "date" and best.blanks and not q.periods and not w.startswith("ال") and not any(is_any(x, DATE_WORDS | {"متي"}) for x in words):
+                    denied = i > 0 and q.is_free(i - 1) and bool(forms(words[i - 1]) & NOT)  # "لسا ما رجع"
+                    q.role[i] = ("value", best)
+                    q.filters["?" + best.name] = ["" if denied else "1"]
+                    if denied:
+                        q.role[i - 1] = ("part", best)
+                        q.score += 1
         for i, w in enumerate(words):  # "أيام" in "أيام الإجازة"، "الشهري" in "الإيجار الشهري"
             near = [q.role[j][1] for j in (i - 1, i + 1) if 0 <= j < n and q.role[j] and q.role[j][0] == "column"]
             whole = next((c for c in near if any(similarity(w, x) >= 0.85 for x in c.words)), None)
@@ -447,8 +476,16 @@ class TableQueryEngine:
                 q.role[i] = ("time", next(TIME_GROUPS[x] for x in sorted(f, key=len, reverse=True) if x in TIME_GROUPS))
             elif f & PAY and has_money:
                 act = "pay"
+            elif w in RECEIVED and has_money and not q.kinds("row"):
+                act = "pay"
+            elif w == "واحد" and any(forms(x) & HIGH | forms(x) & LOW for x in q.words[max(0, i - 1):i]):
+                q.role[i] = ("filler", None)  # "مين أكثر واحد تبرع"
+            elif q.rank and i > q.rank[1] + 1 and re.fullmatch(r"(?:بي|بت|ان|ين)\w{2,}", w) and q.role[i - 1] and q.role[i - 1][0] in ("column", "row", "part"):
+                q.role[i] = ("filler", None)  # "أكثر عطل بيجينا", "أكثر كتاب انعار": how often it happens
             elif w.isdigit() or w in NUMBER_WORDS:
                 q.role[i] = ("number", int(NUMBER_WORDS.get(w) or w))
+            elif f & set(ORDINALS) and any(0 <= j < len(q.role) and q.role[j] and q.role[j][0] == "column" and q.role[j][1].kind == "number" for j in (i - 1, i + 1)):
+                q.role[i] = ("number", next(ORDINALS[x] for x in f if x in ORDINALS))  # "الطابق الثاني"
             elif f & {"مختلف", "different", "distinct", "unique"}:
                 act = "different"
             elif f & {"جديد", "جداد", "new"} and q.periods:
@@ -525,7 +562,7 @@ class TableQueryEngine:
             "measure": measure.name if measure else "", "agg": agg or default, "distinct": "", "order": "", "down": True, "top_n": top_n,
             "kind": "number", "show": [c.name for c in others], "metric": "table", "per": per,
         }
-        several = next((k for k, v in q.filters.items() if len(v) > 1 and not k.startswith("!")), "")
+        several = next((k for k, v in q.filters.items() if len(v) > 1 and k[0] not in "!?"), "")
 
         if q.adjective:
             return self._first_rows(table, q, spec, measure, others)
@@ -606,8 +643,11 @@ class TableQueryEngine:
                 asks_which = any(forms(w) & {"اي", "مين", "which"} for w in q.words)
                 return {**spec, "agg": "MAX" if down else "MIN", "top_n": one if asks_which else 0}
             return {**spec, "agg": spec["agg"] or "COUNT", "top_n": one}
-        if about is not None and about.kind == "text" and not (about is table.label and table.row_is_label):
+        if about is not None and (about.kind == "text" or (about.kind == "id" and about is not table.id)) and not (about is table.label and table.row_is_label):
             return {**spec, "groups": [about.name], "agg": spec["agg"] or "COUNT", "top_n": one, "show": []}
+        if measure is not None and not agg and not measure.rate and forms(q.words[at]) & {"اكثر", "اقل", "most", "least"} and any(
+                forms(w) & {"مين", "who"} for w in q.words) and table.label is not None and not table.row_is_label:
+            return {**spec, "groups": [table.label.name], "agg": "SUM", "top_n": one, "show": []}  # all they gave, not one gift
         if measure is not None:
             return None if agg else {**spec, "kind": "rows", "order": measure.name, "top_n": one, "measure": ""}
         split = next((c for c in others if c.kind == "text"), None)
@@ -655,6 +695,9 @@ class TableQueryEngine:
     def _where(self, spec: Dict[str, Any], period: Optional[_Period]) -> str:
         parts = []
         for key, values in spec["filters"].items():
+            if key.startswith("?"):
+                parts.append(f"{self.q(key[1:])} IS {'NOT ' if values[0] else ''}NULL")
+                continue
             col, inside = self.q(key.lstrip("!")), ", ".join(self._literal(v) for v in values)
             parts.append(f"({col} IS NULL OR {col} NOT IN ({inside}))" if key.startswith("!") else f"{col} IN ({inside})")
         for name, op, a, b in spec["limits"]:
@@ -696,7 +739,7 @@ class TableQueryEngine:
     def _rows_sql(self, table, spec, col):
         """A list: the name first, then what was asked about, then the rest while it fits."""
         names = [c.name for c in (table.label, None if table.row_is_label else table.id) if c is not None]
-        names += [spec["order"]] + spec["show"] + [k.lstrip("!") for k in spec["filters"]] + [c for c, *_ in spec["limits"]]
+        names += [spec["order"]] + spec["show"] + [k.lstrip("!?") for k in spec["filters"]] + [c for c, *_ in spec["limits"]]
         names += [spec["date"]] if spec["periods"] else []
         names += [] if spec["show"] else [c.name for c in table.columns]
         names = list(dict.fromkeys(n for n in names if n))[:9]
@@ -753,6 +796,9 @@ class TableQueryEngine:
     def _scope(table: _Table, spec: Dict[str, Any], col: Dict[str, _Column]) -> str:
         parts = []
         for key, values in spec["filters"].items():
+            if key.startswith("?"):
+                parts.append(f"{col[key[1:]].label}: {'مسجل' if values[0] else 'غير مسجل لسا'}")
+                continue
             shown = "، ".join(values[:4]) + (f" و{len(values) - 4} غيرها" if len(values) > 4 else "")
             parts.append(f"{col[key.lstrip('!')].label}: {'ما عدا ' if key.startswith('!') else ''}{shown}")
         words = {">": "أكثر من ", "<": "أقل من ", ">=": "على الأقل ", "<=": "على الأكثر ", "=": ""}
@@ -778,7 +824,9 @@ class TableQueryEngine:
                 return f"{rows[0][name]}" + "".join(f"، {text}: {MetricQueryEngine.format_value(rows[0][a], kind, currency)}" for a, text, kind in columns[1:5]) + "."
             return f"عدد النتائج {len(rows)}{' أو أكثر' if len(rows) >= spec['top_n'] else ''}{where}."
         if main == name:
-            return f"{label}{where}: {show(rows[0])}."
+            times = rows[0].get(f"العدد ({table.title})") if spec["distinct"] else None
+            more = f" (من {times:,} سجل بجدول {table.title})" if times and times != rows[0][main] else ""  # 48 books in 80 loans
+            return f"{label}{where}: {show(rows[0])}{more}."
         if len(spec["periods"]) == 2:
             a, b = (float(r[main] or 0) for r in rows)
             change = f"، يعني {'زاد' if b > a else 'نقص'} {abs(b - a) * 100 / a:.1f}%" if a and a != b else ""

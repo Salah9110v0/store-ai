@@ -46,7 +46,8 @@ _GROUPS = """
 زبون زبائن زباين عميل عملاء customer client buyer
 مريض مرضي patient
 طبيب اطباء طبيبه دكتور دكتوره دكاتره د doctor dr physician
-موعد مواعيد حجز حجوزات appointment booking reservation
+موعد مواعيد حجز حجوزات appointment
+حجز حجوزات موعد مواعيد booking reservation
 زياره زيارات visit
 تشخيص diagnosis
 علاج دواء ادويه treatment medicine drug
@@ -201,6 +202,81 @@ _GROUPS = """
 سعوديه saudi ksa
 امارات uae emirates
 قطر qatar
+جنسيه جنسيات nationality citizenship
+قرض قروض سلفه loan advance
+اعاره اعارات استعاره استعار انعار يستعير borrow borrowing lending checkout
+غرامه غرامات fine penalty
+مقعد مقاعد كرسي seat
+وثيقه وثائق بوليصه policy
+مطالبه مطالبات claim
+محصول محاصيل crop harvest
+مزرعه مزارع farm
+حيوان حيوانات animal livestock
+ورديه ورديات مناوبه مناوبات shift
+اضافي overtime
+لقاح لقاحات تطعيم تطعيمات vaccine vaccination
+جرعه جرعات dose dosage
+ايداع ايداعات deposit
+سحب سحوبات withdrawal
+فائده فوائد interest
+متبقي باقي ضايل remaining remainder
+باص باصات حافله حافلات bus
+مسار مسارات خط خطوط route
+عداد ممشي mileage odometer meter
+لوحه plate
+طول ارتفاع height length
+حراره temperature
+ضغط pressure
+دم blood
+ممرض ممرضه ممرضين nurse
+عياده عيادات clinic
+حمله حملات campaign
+مكالمه مكالمات اتصال call
+وكيل وكلاء مندوب مندوبين agent representative
+قناه قنوات channel
+متطوع متطوعين volunteer
+فعاليه فعاليات حدث event
+حضور دوام attendance
+اصل اصول asset
+تفتيش inspection
+رخصه رخص license licence
+بنايه بنايات عماره عمارات مبني building
+ارض اراضي land plot
+كهرباء electricity electric
+ماء مياه water
+سرعه speed
+مخاطره مخاطر risk
+خطوره severity
+وجبه وجبات meal
+طبق اطباق dish
+طاوله طاولات table
+وصفه وصفات recipe prescription
+مختبر مختبرات laboratory
+حرج حرجه critical
+منخفض منخفضه low
+احمر حمراء red
+ازرق زرقاء blue
+اسود سوداء black
+ابيض بيضاء white
+اخضر خضراء green
+المانيا germany german
+فرنسا france french
+تركيا turkey turkish
+بريطانيا uk britain british
+امريكا usa america american
+ايطاليا italy italian
+اسبانيا spain spanish
+هند india indian
+صين china chinese
+سودان sudan
+يمن yemen
+ليبيا libya
+تونس tunisia
+جزائر algeria
+مغرب morocco
+جناح اجنحه سويت suite
+مفرده سنجل single
+مزدوجه دبل double
 احد sunday
 اثنين monday
 ثلاثاء tuesday
@@ -304,12 +380,13 @@ def similarity(asked: str, stored: str) -> float:
     a, b = forms(asked), forms(stored)
     if normalize_arabic(asked) == normalize_arabic(stored):
         return 1.0
+    known, other = meanings(asked), meanings(stored)
+    if known and other and not known & other:
+        return 0.0  # both are known words, and they mean different things: "جنسية" is not "جنس"
     if a & b:
         return 0.95
-    if meanings(asked) & meanings(stored):
+    if known & other:
         return 0.85
-    if meanings(asked) and meanings(stored):
-        return 0.0  # both are known words, and they mean different things
     common = skeletons(asked) & skeletons(stored)
     return 0.0 if not common else 0.75 if max(map(len, common)) >= 3 else 0.6 if normalize_arabic(asked)[-1:] == normalize_arabic(stored)[-1:] else 0.0
 

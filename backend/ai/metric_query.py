@@ -712,14 +712,14 @@ class MetricQueryEngine:
             return "بياناتك فيها تاريخ البيع بدون الساعة، فما بقدر أفصل الصبح عن المسا."
         about_sales = {METRIC_WORDS.get(f) for f in asked} & {"revenue", "sold", "bought", "invoice", "profit", "discount"}
         if self.db.is_sales_only() and ({METRIC_WORDS.get(f) for f in asked} & {"stock"} or asked & {"نواقص", "ناقص", "جرد"}):
-            return "الملف اللي ربطته فيه مبيعات بس، وما فيه كميات المخزون. ضيف صفحة للأصناف وكمياتها بنفس الملف حتى أقدر أجاوب."
+            return "البيانات اللي ربطتها فيها مبيعات بس، وما لقيت فيها كميات المخزون. ضيف إلها جدول أو صفحة للأصناف وكمياتها حتى أقدر أجاوب."
         if {METRIC_WORDS.get(f) for f in asked} & {"profit"} and src.sales and "profit" not in src.sales["sale_measures"]:
             return "بياناتك ما فيها سعر التكلفة لكل صنف، فما بقدر أحسب الربح. ضيف عمود سعر التكلفة (بصفحة الأصناف أو المبيعات)."
         if about_sales and not src.sales:
             if self.db.is_shop_stock():
-                return "الملف اللي ربطته فيه مخزون بس، وما فيه حركة مبيعات. اربط ملف المبيعات (تاريخ وكمية أو مبلغ) حتى أقدر أجاوب."
+                return "البيانات اللي ربطتها فيها مخزون بس، وما لقيت فيها حركة مبيعات. اربط بيانات المبيعات (تاريخ وكمية أو مبلغ) حتى أقدر أجاوب."
         elif about_sales and src.sales.get("daily"):
-            return "الملف اللي ربطته ملخص يومي: فيه مجموع كل يوم، وما فيه تفاصيل الأصناف أو الزبائن."
+            return "البيانات اللي ربطتها ملخص يومي: فيها مجموع كل يوم، وما فيها تفاصيل الأصناف أو الزبائن."
         elif about_sales and "product" not in src.sales["fields"] and any(DIM_NOUNS.get(f, ("",))[0] == "product" for f in asked):
             return "جدول المبيعات اللي ربطته ما فيه أسماء الأصناف، فما بقدر أعرف شو انباع."
         elif about_sales and "units" not in src.sales["sale_measures"] and any(METRIC_WORDS.get(f) == "unit" for f in asked):

@@ -853,7 +853,7 @@ class DatabaseMapper:
         for c in frame:
             link = links.get(c) if c != self.key_of(t) else None
             label = self.label_col(link.target) if link and len(link.columns) == 1 else ""
-            if not label:
+            if not label and not (link and len(link.columns) == 1 and link.target is not t):
                 add(c, frame[c], f"{t.name}.{c}")
                 continue
             target = link.target
@@ -863,6 +863,12 @@ class DatabaseMapper:
             inner = {x: k for x, k in self.links(target).items() if len(k.columns) == 1 and k.target not in (t, target) and self.label_col(k.target)}
             few = [x for x in self._useful(target) if x not in inner and x not in (label, target.key) and not is_secret(x) and self._has_letters(target, x)
                    and len(set(map(str, self.schema.sample(target, x)))) <= 40 and not self._is_empty(target, x)][:4]
+            if not label:  # a room has a number and a kind, no name
+                add(c, frame[c], f"{t.name}.{c}")
+                got = self._lookup(frame, [c], link, {f"={x}": x for x in few}) if few else {}
+                for x in few:
+                    add(f"{words} {x}", got[f"={x}"], f"{target.name}.{x}")
+                continue
             got = self._lookup(frame, [c], link, {"@name": label, **{f"={x}": x for x in few}, **{f"@{x}": x for x in inner}})
             if got["@name"].isna().all():
                 add(c, frame[c], f"{t.name}.{c}")
