@@ -33,6 +33,7 @@ except ImportError:
 
 
 DEFAULT_TRIAL_DAYS = 14
+LICENSE_REQUIRED = False  # off while the app is being developed; True brings back the trial and the activation key
 
 
 class LicenseManager:
@@ -123,6 +124,19 @@ class LicenseManager:
                     "label": f"مرخص ({check['plan']})",
                     "color": "#30D158",
                 }
+
+        if not LICENSE_REQUIRED:
+            return {
+                "hwid": hwid,
+                "status": "open",
+                "is_active": True,
+                "is_activated": False,
+                "plan": "DEV",
+                "customer_name": rec.get("customer_name", ""),
+                "trial_days_left": 0,
+                "label": "نسخة تطوير بدون تفعيل",
+                "color": "#30D158",
+            }
 
         try:
             started = datetime.fromisoformat(rec["trial_started_at"])

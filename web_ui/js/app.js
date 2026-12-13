@@ -2615,6 +2615,8 @@
         if (elements.licenseStatusBadge) {
           elements.licenseStatusBadge.textContent = lic.label || '';
           elements.licenseStatusBadge.style.color = lic.color || '';
+          const licenseSection = document.getElementById('license-section');
+          if (licenseSection) licenseSection.style.display = lic.status === 'open' ? 'none' : '';
         }
         if (elements.licenseCustomerInput && lic.customer_name) {
           elements.licenseCustomerInput.value = lic.customer_name;

@@ -208,7 +208,15 @@ class TestCommercialFeatures:
         finally:
             bridge.dc.close()
 
-    def test_offline_license_hwid_trial_expiry_and_activation(self, isolated_env):
+    def test_old_trial_does_not_stop_the_chat_while_licensing_is_off(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("backend.commercial.security.LICENSE_REQUIRED", False)
+        started = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+        (tmp_path / "license.json").write_text(json.dumps({"trial_started_at": started}), encoding="utf-8")
+        status = LicenseManager(str(tmp_path)).get_status()
+        assert status["is_active"] is True and status["status"] == "open"
+
+    def test_offline_license_hwid_trial_expiry_and_activation(self, isolated_env, monkeypatch):
+        monkeypatch.setattr("backend.commercial.security.LICENSE_REQUIRED", True)
         tmp_path, data_dir, _ = isolated_env
         db_path = str(tmp_path / "lic.db")
         _build_commercial_test_db(db_path)
