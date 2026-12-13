@@ -15,11 +15,11 @@ from backend.ai.advisor import GREETING_REPLY, build_advice, build_item_report, 
 from backend.ai.metric_query import MetricQueryEngine, asks_for_one_number
 from backend.ai.table_query import TableQueryEngine
 from backend.ai.english import is_english, question_to_arabic, report_to_english
-from backend.ai.analyst import Analyst, is_open
+from backend.ai.analyst import Analyst, asks_opinion, asks_why, is_open
 from backend.ai.translations import Translations
 from backend.lexicon import word_list
 from backend.ai.schema_profiler import SchemaProfiler
-from backend.ai.sql_builder import SQLBuilder, no_number, unnamed
+from backend.ai.sql_builder import SQLBuilder, no_number, shape_problem, unnamed
 from backend.ai.chart_advisor import ChartAdvisor
 from backend.ai.report_formatter import ReportFormatter
 
@@ -209,14 +209,7 @@ class StoreAIEngine:
         words = " ".join(word_list(prompt))
 
         def problem_of(q) -> str:
-            top = re.match(r"\s*SELECT\s+(.*?)\s+FROM\b", q, re.I | re.S)
-            parts = re.split(r",(?![^()]*\))", top[1]) if top else []
-            totals = [p for p in parts if re.search(r"\b(?:SUM|COUNT|AVG|MIN|MAX)\s*\(", p, re.I)]
-            if totals and len(totals) < len(parts) and not re.search(r"\bGROUP\s+BY\b|\bOVER\s*\(", q, re.I):
-                return "A column next to SUM or COUNT needs GROUP BY."
-            if re.search(r"(?<!\w)(?:دفع|دفعنا|دفعوا|صرف|صرفنا|ايراد|ايرادات|دخل|دخلنا)(?!\w)", words) and totals and not re.search(r"\b(?:SUM|AVG|MAX|MIN)\s*\(", q, re.I):
-                return "The question is about money: use SUM of the amount, not COUNT."
-            return self.metrics.model_sql_problem(q, prompt, asked) or self.any_table.model_sql_problem(q, prompt)
+            return shape_problem(q, words) or self.metrics.model_sql_problem(q, prompt, asked) or self.any_table.model_sql_problem(q, prompt)
 
         def unusable(r, q) -> bool:
             return unnamed(r, prompt) or no_number(r, words) or SQLBuilder.is_empty_or_zero_where_result(r, q) or not_one_number(r) or bool(problem_of(q))
@@ -247,6 +240,7 @@ class StoreAIEngine:
 
     def process_manager_request(self, user_prompt: str) -> Dict[str, Any]:
         """Answer in order of reliability: computed metrics, fixed reports, the model, then an honest "I don't know"."""
+        why, user_prompt = asks_why(user_prompt) or asks_opinion(user_prompt), self.analyst.subject(user_prompt, self.conversation_history)
         self.extract_and_update_entities(user_prompt)
         resolved_prompt = self.resolve_context_prompt(user_prompt)
         currency = self.detect_currency_symbol()
@@ -256,6 +250,8 @@ class StoreAIEngine:
         if advice is None and is_advice_question(user_prompt):
             advice = build_advice(self.db, self.metrics, currency)
         if advice:
+            cards, sql = self.analyst.explain(user_prompt, advice.get("answers") or [], currency)
+            advice = {**advice, "actions": cards + advice["actions"], "sql": ";\n\n".join([advice["sql"], *sql])}
             report = self.formatter.format_advice_report(user_prompt, advice)
         if report is None:
             last_shop = None if (self.last_metric_spec or {}).get("table") else self.last_metric_spec
@@ -272,6 +268,8 @@ class StoreAIEngine:
             if answer:
                 self.last_metric_spec = answer["spec"]
                 report = self.formatter.format_metric_report(user_prompt, answer, currency)
+                cards, sql = self.analyst.explain(user_prompt, [answer], currency) if why else ([], [])
+                report = self.formatter.add_reasons(report, cards, sql) if cards else report
         if report is None:
             report = self._answer_unknown(user_prompt, resolved_prompt)
 
@@ -293,9 +291,9 @@ class StoreAIEngine:
 
     def _ask_analyst(self, user_prompt: str, exact: bool = True) -> Optional[Dict[str, Any]]:
         """The model decides what to calculate for a free question; the engines calculate it."""
-        found = self.analyst.answer(user_prompt, (self.conversation_history or [{"user": ""}])[-1]["user"], self.detect_currency_symbol())
+        found = self.analyst.answer(user_prompt, (self.conversation_history or [{"user": ""}])[-1]["user"], self.detect_currency_symbol(), exact)
         self.last_metric_spec = found["spec"] if found else self.last_metric_spec
-        return self.formatter.format_analyst_report(user_prompt, found["facts"], found["sql"], exact) if found else None
+        return self.formatter.format_analyst_report(user_prompt, found["facts"], found["sql"], exact, found["cards"]) if found else None
 
     def _answer_unknown(self, user_prompt: str, resolved_prompt: str) -> Dict[str, Any]:
         """Questions outside the metric vocabulary."""
@@ -309,7 +307,7 @@ class StoreAIEngine:
         sql, scenario, columns, rows, source = "", "custom_dynamic", [], [], "rules"
         fixed_report = not self.any_table.covers_everything() and (any(intent[k] for k in ("is_low_stock", "is_category_price", "is_full_inv")) or (
             SQLBuilder.wants_inventory(resolved_prompt) and not asks_for_one_number(resolved_prompt)))
-        if open_question and not fixed_report and (report := self._ask_analyst(user_prompt)):
+        if open_question and (not fixed_report or asks_opinion(user_prompt)) and (report := self._ask_analyst(user_prompt)):
             return report
         if not fixed_report and self.metrics.is_off_topic(resolved_prompt):
             return self.formatter.format_no_answer(user_prompt, note="ما فهمت شو المطلوب من بيانات المحل، فما رح أخمّن.")

@@ -148,7 +148,53 @@ def _month(m) -> str:
 
 
 # Arabic text of the app -> English, tried in this order. "§" stands for anything that came from the data.
+_MOVED = {"نزل": "fell", "زاد": "rose"}
+_LINK = {"": " ", "و": ", and ", "بينما": ", while "}
+_GROUPS = {"الفروع": "branches", "التصنيفات": "categories", "الموظفين": "employees", "الأصناف": "items", "فرع": "branch", "تصنيف": "category", "موظف": "employee", "صنف": "item"}
+
+
+def _span(text: str) -> str:
+    days = re.search(r"\d+", text)
+    return f"last {days[0]} days" if days else "period asked about"
+
+
 _PHRASES = [
+    # the AI's opinion, the reasons and the advice
+    (r"🧠 رأي الـAI", "🧠 The AI's opinion"), (r"🧠 الخلاصة", "🧠 In short"), (r"🔍 ليش؟ شو بتبيّن الأرقام", "🔍 Why? What the numbers show"), (r"✅ شو بنصحك تعمل", "✅ What I advise"), (r"🔍 السبب من الأرقام", "🔍 The reason from the numbers"),
+    (r"الوضع منيح، كمّل على نفس الطريق\.", "Things are going well, keep going."), (r"الوضع عادي، وما في إشي بيخوّف\.", "Things look normal, nothing to worry about."),
+    (r"الوضع بده متابعة، بس مش مستعجل\.", "Keep an eye on this, but it is not urgent."), (r"الوضع بده تصرّف هلق، لا تأجّله\.", "This needs action now, do not put it off."),
+    (r"هاي الأسباب اللي بتبيّن من أرقامك\. إشي برّا البيانات، مثل سعر المنافسين أو عطلة، إنت بتعرفه أكثر\.", "These are the reasons your numbers show. Things outside the data, such as competitors' prices or a holiday, you know better."),
+    (r"ما شفت سبب واحد واضح: ", "I see no single clear reason: "), (r"أهم سبب بنظري: ", "The main reason, as I see it: "), (r"أهم إشي بنظري: ", "The main thing, as I see it: "),
+    (r"مبيعات (آخر \d+ \S+|هالفترة) \((.*?)\) قريبة من المعتاد: متوسط كل (\d+) \S+ قبلها كان (.*?)\.(?= |$|\n)", lambda m: f"Sales in the {_span(m[1])} ({m[2]}) are close to normal: the average of every {m[3]} days before was {m[4]}."),
+    (r"مبيعات (آخر \d+ \S+|هالفترة) \((.*?)\) (أقل|أعلى) من المعتاد بـ(\S+%): متوسط كل (\d+) \S+ قبلها كان (.*?)\.(?= |$|\n)", lambda m: f"Sales in the {_span(m[1])} ({m[2]}) are {m[4]} {'below' if m[3] == 'أقل' else 'above'} normal: the average of every {m[5]} days before was {m[6]}."),
+    (r"وبالـ(\d+) \S+ اللي قبلها مباشرة كانت ", r"In the \1 days just before they were "), (r"يعني الفترة اللي قبلها كانت أعلى من العادي، وجزء من النزول رجوع للطبيعي\.", "So the period before was above normal, and part of the fall is a return to normal."),
+    (r"السبب الأكبر فواتير أصغر: ", "Mostly smaller invoices:"), (r"السبب الأكبر فواتير أكبر: ", "Mostly larger invoices:"), (r"السبب الأكبر فواتير أقل: ", "Mostly fewer invoices:"), (r"السبب الأكبر فواتير أكثر: ", "Mostly more invoices:"),
+    (r"الفواتير صارت أصغر، ", "Invoices became smaller:"), (r"الفواتير صارت أكبر، ", "Invoices became larger:"), (r"الفواتير صارت أقل، ", "There were fewer invoices:"), (r"الفواتير صارت أكثر، ", "There were more invoices:"),
+    (r"النزول من الجهتين: ", "Both fell:"), (r"الزيادة من الجهتين: ", "Both rose:"),
+    (r"،? ?(و|بينما )?عدد الفواتير (نزل|زاد) من (\S+) لـ(\S+?)(?=[.،\s]|$)", lambda m: f"{_LINK[(m[1] or '').strip()]}the number of invoices {_MOVED[m[2]]} from {m[3]} to {m[4]}"),
+    (r"،? ?(و|بينما )?متوسط الفاتورة (نزل|زاد) من ([\d.,]+ \S+) لـ([\d.,]+ \S+?)(?=\.?(?:\s|$)|،)", lambda m: f"{_LINK[(m[1] or '').strip()]}the average invoice {_MOVED[m[2]]} from {m[3]} to {m[4]}"),
+    (r"\((\d+)% من (?:النزول|الزيادة)\)", r"(\1% of the change)"),
+    (r"مش كل (الفروع|التصنيفات|الموظفين|الأصناف) مثل بعض: ", lambda m: f"Not all {_GROUPS[m[1]]} are the same: "), (r"أكبر جزء من (النزول|الزيادة) من (فرع|تصنيف|موظف|صنف) واحد: ", lambda m: f"Most of the {'fall' if m[1] == 'النزول' else 'rise'} comes from one {_GROUPS[m[2]]}: "),
+    (r"(النزول|الزيادة) بكل (الفروع|التصنيفات|الموظفين|الأصناف)، وأكثر إشي: ", lambda m: f"All {_GROUPS[m[2]]} {'fell' if m[1] == 'النزول' else 'rose'}, most of all: "),
+    (r" لحاله (نزل|زاد) ", lambda m: f" alone {_MOVED[m[1]]} by "), (r"(?<=most of all: )(.*?) (نزل|زاد) (?=\d)", lambda m: f"{m[1]} {_MOVED[m[2]]} by "), (r"، بينما ([^،.\n]*?(?:\([^)\n]*\))?[^،.\n]*?) (نزل|زاد) (?=\d)", lambda m: f", while {m[1]} {_MOVED[m[2]]} by "),
+    (r"أكثر (أصناف|صنف) نزل بيعها: ", "Items that fell most: "), (r"أكثر (أصناف|صنف) زاد بيعها: ", "Items that rose most: "), (r"(?<=\S) صار (?=\d)", " → "),
+    (r"اطلب (.*?) ل(فرع .*?)، لأنه من أكثر الأصناف اللي نزل بيعها وهو مخلّص", r"Order \1 for \2: it is one of the items that fell most, and it ran out"), (r"اطلب (.*?)، لأنه من أكثر الأصناف اللي نزل بيعها وهو مخلّص", r"Order \1: it is one of the items that fell most, and it ran out"),
+    (r"وممكن جزء من السبب نقص بضاعة: ", "A shortage may be part of the reason: "), (r" مخلّص ب(?=\S)", " ran out in "), (r" مخلّص(?=[.،])", " ran out"),
+    (r"(زبون كبير|\d+ زباين كبار|\d+ زبون كبير) (?:اشترى|اشتروا) بالفترة اللي قبلها وما (?:اشترى|اشتروا) (?:آخر (\d+) \S+?|هالفترة): ", lambda m: f"{(re.match(r'[0-9]+', m[1]) or ['One'])[0]} large customer(s) bought in the period before and not in the {'last ' + m[2] + ' days' if m[2] else 'one asked about'}: "), (r"\. مجموعهم ", ". Together "),
+    (r"(\d+) بند وصل حد إعادة الطلب، وأولهم: ", r"\1 items reached the reorder level, first of all: "), (r"في بضاعة واقفة: ", "Some goods are not moving: "),
+    (r"(\S.*?) نسبتها (\d+%) \((\S+) من (\S+)\)\.", r"\1 is \2 (\3 of \4)."), (r" أكثر بشكل واضح مع ", " is clearly more common with "), (r" أقل بشكل واضح مع ", " is clearly less common with "), (r" مقابل (\S+) عند الباقي\.", r" against \1 for the rest."),
+    (r"ما في سبب واضح بالبيانات: ", "The data shows no clear reason: "), (r"نسبة (.*?) متقاربة بكل (.*?)\.", r"the share of \1 is about the same for every \2."), (r"(\S[^.\n]*?) متقارب بكل (.*?)، فما في جهة واحدة هي السبب\.", r"\1 is about the same for every \2, so no single group is the reason."),
+    (r"متوسط (.*?) مع (.*?) (أعلى|أقل): ", lambda m: f"The average {m[1]} with {m[2]} is {'higher' if m[3] == 'أعلى' else 'lower'}: "), (r"أوضح فرق بـ(.*?) عند (.*?): متوسط ", r"The clearest difference in \1 is \2: average "),
+    (r"عدد (.*?) بآخر (\d+) يوم (\S+?)، وبالـ\d+ يوم اللي قبلها (\S+?): الفرق صغير وممكن يكون عادي\.", r"number of \1 in the last \2 days \3, and in the \2 days before \4: the difference is small and may be normal."),
+    (r"عدد (.*?) (نزل|زاد) (\S+%): من (\S+) لـ(\S+) بآخر (\d+) يوم مقارنة بالـ\d+ يوم اللي قبلها\.", lambda m: f"number of {m[1]} {_MOVED[m[2]]} {m[3]}: from {m[4]} to {m[5]} in the last {m[6]} days compared with the {m[6]} days before."),
+    (r"أكثر إشي (نزل|زاد) هو (.*?): من (\S+) لـ(\S+?)\.", lambda m: f"What {_MOVED[m[1]]} most is {m[2]}: from {m[3]} to {m[4]}."), (r"(النزول|الزيادة) موزّع على الكل، مش من (.*?) واحد\.", lambda m: f"The {'fall' if m[1] == 'النزول' else 'rise'} is spread over everything, not from one {m[2]}."),
+    (r"لا تاخذ قرار كبير بسبب هالتغيّر لحاله، راقب الشهر الجاي", "Do not make a big decision because of this change alone, watch next month"), (r"رجّع حركة البيع: عرض قصير أو رسالة للزباين اللي ما اشتروا من شهر", "Bring sales back: a short offer or a message to customers who have not bought for a month"),
+    (r"كبّر الفاتورة: عروض على قطعتين مع بعض أو إضافة مع كل قطعة غالية", "Make invoices larger: offers on two items together or an extra with every expensive item"), (r"ابدأ ب(.*?): اسأل المسؤول هناك شو تغيّر \(دوام، موظفين، بضاعة، عروض\)", r"Start with \1: ask the manager there what changed (hours, staff, goods, offers)"),
+    (r"احكي مع (.*?) وشوف شو تغيّر عنده", r"Talk to \1 and see what changed"), (r"راجع أسعار وعروض (.*?) مقارنة بالسوق", r"Check the prices and offers of \1 against the market"), (r"شوف سعر (.*?) ومكان عرضه، لأنه أكثر صنف خسرت من بيعه", r"Check the price and the display of \1, the item you lost most sales on"),
+    (r"اطلب (.*?) أول إشي", r"Order \1 first"), (r"اعمل عرض على البضاعة الواقفة بدل ما تطلب منها كمان", "Put the goods that are not moving on offer instead of ordering more"),
+    (r"اتصل ب(.*?) واسأل ليش ما رجعو?ا?", r"Call \1 and ask why they did not come back"), (r"ابدأ ب(.*?)، لأن (.*?) (أكثر|أقل) عندها", lambda m: f"Start with {m[1]}, because {m[2]} is {'more' if m[3] == 'أكثر' else 'less'} common there"), (r"شوف شو المختلف ب(.*?) وطبّقه على الباقي", r"See what is different about \1 and use it for the rest"),
+    (r"سجّل سبب (.*?) بعمود لحاله، هيك بنعرف السبب الحقيقي", r"Record the reason for \1 in its own column, then the real reason will be known"), (r"انتبه للحالات اللي (.*?) فيها (عالي|قليل)، لأن (.*?) معها أكثر", lambda m: f"Watch the cases where {m[1]} is {'high' if m[2] == 'عالي' else 'low'}, because {m[3]} is more common there"),
+    (r"ابدأ ب(.*?)، لأنه أكثر إشي بينزّل (.*?)(?=\.|$)", r"Start with \1, it pulls \2 down the most"), (r"شوف شو تغيّر مع (.*?) بهالفترة", r"See what changed with \1 in this period"), (r"\(من (?=\d{4}-)", "("), (r"، والأقل ", ", lowest "), (r"هذه أهم النقاط من أرقامك الفعلية\.", "These are the main points from your real numbers."),
     (r"(.{3,40}?) نزلت( \S+%)?: كانت (.*?) (?:بالفترة اللي قبلها|ب(?=\S))(.*?)، وصارت (.*?) ب(.*?)(?=\.(?:\s|$))", lambda m: f"{m[1]} fell{m[2] or ''}: {m[3]} in {m[4] or 'the period before'}, then {m[5]} in {m[6]}"),
     (r"(.{3,40}?) طلعت( \S+%)?: كانت (.*?) (?:بالفترة اللي قبلها|ب(?=\S))(.*?)، وصارت (.*?) ب(.*?)(?=\.(?:\s|$))", lambda m: f"{m[1]} rose{m[2] or ''}: {m[3]} in {m[4] or 'the period before'}, then {m[5]} in {m[6]}"),
     (r"أكبر نزول كان من ", "The biggest drop was in "), (r"أكبر زيادة كان من ", "The biggest rise was in "),
@@ -271,7 +317,7 @@ def text_to_english(text: Any, names: Optional[Dict[str, str]] = None, stored: I
     for _ in range(3):  # a kept text may sit inside another
         text = _MARK.sub(lambda m: kept[int(m[1])], text)
     text = re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m[1] + m[2].upper(), text)
-    text = re.sub(r"\b(total|average) \1\b", r"\1", text, flags=re.IGNORECASE)  # the total of "total amount"
+    text = re.sub(r"\b([a-z]{3,}) \1\b", r"\1", text, flags=re.IGNORECASE)  # the total of "total amount"
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 

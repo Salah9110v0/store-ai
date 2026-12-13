@@ -532,6 +532,18 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
         )
 
 
+def shape_problem(sql: str, words: str) -> str:
+    """What is wrong with the form of a query, in words the model can act on."""
+    top = re.match(r"\s*SELECT\s+(.*?)\s+FROM\b", sql, re.I | re.S)
+    parts = re.split(r",(?![^()]*\))", top[1]) if top else []
+    totals = [p for p in parts if re.search(r"\b(?:SUM|COUNT|AVG|MIN|MAX)\s*\(", p, re.I)]
+    if totals and len(totals) < len(parts) and not re.search(r"\bGROUP\s+BY\b|\bOVER\s*\(", sql, re.I):
+        return "A column next to SUM or COUNT needs GROUP BY."
+    if re.search(r"(?<!\w)(?:دفع|دفعنا|دفعوا|صرف|صرفنا|ايراد|ايرادات|دخل|دخلنا)(?!\w)", words) and totals and not re.search(r"\b(?:SUM|AVG|MAX|MIN)\s*\(", sql, re.I):
+        return "The question is about money: use SUM of the amount, not COUNT."
+    return ""
+
+
 def no_number(rows: List[Dict[str, Any]], words: str) -> bool:
     """Names only, for a question about amounts."""
     return bool(rows) and bool(re.search(r"(?<!\w)(?:كم|عدد|مجموع|متوسط|ايراد|ايرادات|نسبه)(?!\w)", words)) and not any(

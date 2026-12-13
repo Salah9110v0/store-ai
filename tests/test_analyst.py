@@ -37,14 +37,14 @@ def test_open_question_about_a_shop(tmp_path, monkeypatch):
     assert report["answered_by"] == "ai"
     # half of November is never compared with all of October
     assert "نزلت 26.0%" in report["advisory_info"]["summary"] and "آخر 30 يوم" in report["advisory_info"]["summary"]
-    assert len(report["advisory_info"]["actions"]) == 1  # the best five and worst five of four branches are the same list
+    assert sum("حسب الفرع" in a["title"] for a in report["advisory_info"]["actions"]) == 1  # the best five and worst five of four branches are the same list
 
 
 def test_the_state_asked_about_stays_in_every_result(tmp_path, monkeypatch):
     bridge = bridge_for(tmp_path, monkeypatch, "hotel", ["عدد حجوزات حسب نوع غرفة", "عدد حجوزات حسب الشهر"])
     report = bridge.ask_ai("في مشكلة بالإلغاءات؟")
     info = report["advisory_info"]
-    assert all("Cancelled" in text for text in [info["summary"], *(a["title"] for a in info["actions"])])
+    assert all("Cancelled" in text for text in [info["summary"], *(a["title"] for a in info["actions"] if "حسب" in a["title"])])
     cancelled = int((company_more.res.booking_status == "Cancelled").sum())
     assert f"المجموع {cancelled}." in info["summary"]
 
@@ -62,6 +62,10 @@ def test_other_subjects_are_refused(tmp_path, monkeypatch):
 
 def test_profit_stays_hidden_when_locked(tmp_path, monkeypatch):
     bridge = bridge_for(tmp_path, monkeypatch, "shop", ["أفضل 5 فروع", "ارباح كل فرع"])
+    monkeypatch.setattr(bridge.privacy, "is_locked", lambda: True)
+    report = bridge.ask_ai("كيف وضع الفروع؟")
+    assert report["answered_by"] == "ai" and not any(w in str(report) for w in ("ربح", "أرباح", "cost"))  # the rest is still answered
+    bridge = bridge_for(tmp_path, monkeypatch, "shop", ["ارباح كل فرع"])
     monkeypatch.setattr(bridge.privacy, "is_locked", lambda: True)
     assert bridge.ask_ai("كيف وضع الفروع؟")["scenario"] == "privacy_locked"
 

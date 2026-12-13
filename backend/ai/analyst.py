@@ -8,6 +8,8 @@ import json
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from backend.ai.opinion import as_cards, judge
+from backend.ai.reasons import Reasons
 from backend.ai.table_query import TableQueryEngine, plain_measure
 from backend.lexicon import is_any, similarity, word_list
 
@@ -30,8 +32,14 @@ _OUTSIDE = re.compile(r"(?<!\w)(?:ال)?(?:طقس|كاس العالم|كأس ا�
 
 
 class Analyst:
-    def __init__(self, ask_model: Callable[..., Optional[str]], metrics: Any, any_table: Any):
+    def __init__(self, ask_model: Callable[..., Optional[str]], metrics: Any, any_table: Any, hidden: Callable[[str], bool] = lambda name: False):
         self._ask, self.metrics, self.any_table = ask_model, metrics, any_table
+        self.reasons = Reasons(metrics, any_table, hidden)
+
+    @staticmethod
+    def subject(question: str, history: List[Dict[str, Any]]) -> str:
+        """"ليش؟" alone is about the question before it."""
+        return history[-1]["user"] if history and asks_why(question) and len(word_list(_WHY.sub(" ", question))) == 0 else question
 
     # -------------------------------------------------------------- what can be calculated
     def catalog(self) -> str:
@@ -118,12 +126,18 @@ Rules:
         except (ValueError, KeyError, TypeError):
             return []
 
-    def answer(self, question: str, before: str = "", currency: str = "") -> Optional[Dict[str, Any]]:
+    def answer(self, question: str, before: str = "", currency: str = "", exact: bool = True) -> Optional[Dict[str, Any]]:
         answers = self.calculate(self.plan(question, before) or [], question, currency)
         if not answers:
             return None
         facts = sorted((fact_of(a, currency, self._last_day(a)) for a in answers), key=lambda f: "التغيّر" not in f[0])
-        return {"facts": facts, "sql": ";\n\n".join(a["sql"] for a in answers), "spec": answers[0]["spec"]}
+        cards, sql = self.explain(question, answers, currency) if exact else ([], [])  # no opinion on numbers that only come close
+        return {"facts": facts, "cards": cards, "sql": ";\n\n".join([a["sql"] for a in answers] + sql), "spec": answers[0]["spec"]}
+
+    def explain(self, question: str, answers: List[Dict[str, Any]], currency: str = "") -> Tuple[List[Dict[str, str]], List[str]]:
+        """The AI's opinion, the reasons and the advice for calculated answers, with the SQL the reasons came from."""
+        findings = self.reasons.find(answers, currency)
+        return (as_cards(judge(self._ask, question, findings), findings), list(self.reasons.sqls)) if findings else ([], [])
 
     def _last_day(self, answer: Dict[str, Any]) -> str:
         name, column = answer["spec"].get("table"), answer["spec"].get("date")
@@ -160,7 +174,7 @@ Rules:
         for question in questions:
             for text in dict.fromkeys((question, *simpler(question))):
                 answer = (self.metrics.answer(text, currency=currency) if shop else None) or self.any_table.answer(text, None, currency)
-                if answer and "غير مكتملة" in answer["summary"] and len(answer["spec"]["periods"]) == 2:
+                if answer and re.search("غير مكتملة|فهي مش كاملة", answer["summary"]) and len(answer["spec"]["periods"]) == 2:
                     # half a month against a whole one always looks like a fall
                     answer = self.metrics.answer("ليش نزلت المبيعات آخر 30 يوم؟", currency=currency) or answer
                 if answer and (extra := self._unasked(asked, answer)):
@@ -177,7 +191,8 @@ Rules:
                         seen |= {answer["sql"], rows}
                         out.append(answer)
                     break
-        return out
+        open_to_all = [a for a in out if not any(self.reasons.hidden(alias) or self.reasons.hidden(label) for alias, label, _ in a["columns"])]
+        return open_to_all or out  # with the PIN on, the profit is left out instead of hiding the whole answer
 
 
 def simpler(question: str) -> List[str]:
@@ -249,6 +264,18 @@ _OPEN = re.compile(r"(?<!\w)(?:كيف|شو (?:رايك|رأيك|وضع|اخبا�
                    r"|\b(?:how (?:is|are|was|were|did|do)|what do you think|analy[sz]e|summar\w+|performance|overview|any (?:problems?|issues?)|tell me about)\b", re.I)
 
 
+_WHY = re.compile(r"(?<!\w)(?:ليش|ليه|لماذا|لشو|شو (?:ال)?سبب|ما (?:ال)?سبب|اسباب|أسباب)(?!\w)|\b(?:why|reasons?)\b", re.I)
+
+
+def asks_why(question: str) -> bool:
+    return bool(_WHY.search(question))
+
+
+def asks_opinion(question: str) -> bool:
+    """"كيف وضع المخزون؟" wants a judgement, "كشف المخزون" the list."""
+    return bool(re.search(r"(?<!\w)(?:كيف|رايك|رأيك|وضع|قيم|مشكل\w*)(?!\w)|\b(?:how is|what do you think)\b", question, re.I))
+
+
 def is_open(question: str) -> bool:
     """A question without one right number: "كيف وضع المبيعات؟"."""
-    return bool(_OPEN.search(question)) and not re.search(r"(?<!\w)(?:كم|قديش|عدد|how many|how much)(?!\w)", question, re.I)
+    return asks_why(question) or bool(_OPEN.search(question)) and not re.search(r"(?<!\w)(?:كم|قديش|عدد|how many|how much)(?!\w)", question, re.I)

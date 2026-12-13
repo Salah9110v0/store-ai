@@ -31,6 +31,7 @@ class StoreAPIBridge:
         self._window = window
         self.dc = UniversalDataConnector()
         self.ai = StoreAIEngine(self.dc)
+        self.ai.analyst.reasons.hidden = lambda name: self.privacy.is_locked() and self.privacy.is_sensitive_column(name)
         self.sm = ChatSessionManager()
         self.branding = BrandingManager()
         self.license = LicenseManager()

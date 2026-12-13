@@ -22,7 +22,7 @@ def is_greeting(prompt: str) -> bool:
 
 def is_advice_question(prompt: str) -> bool:
     norm = normalize_arabic(prompt)
-    return any(w in norm for w in ADVICE_WORDS)
+    return any(w in norm for w in ADVICE_WORDS) or bool(re.search(r"\b(?:advi[sc]e|recommend\w*|suggest\w*)\b", prompt, re.I))
 
 
 # "شو وضع الصنف كذا؟": everything the data says about one item
@@ -112,5 +112,5 @@ def build_advice(db: Any, metrics: Any, currency: str = "") -> Optional[Dict[str
 
     if not actions:
         return None
-    return {"actions": actions, "sql": ";\n\n".join(sqls),
-            "summary": "هذه أهم النقاط من أرقامك الفعلية. القرار لك، لأن البيانات لا تحتوي أسباب التغيّر."}
+    return {"actions": actions, "answers": [trend] if trend and not trend["empty"] else [], "sql": ";\n\n".join(sqls),
+            "summary": "هذه أهم النقاط من أرقامك الفعلية."}
