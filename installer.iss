@@ -1,7 +1,7 @@
 ﻿; Script generated for Store AI Manager (مساعد المدير الذكي)
 ; 100% Offline Standalone Installer
 #define MyAppName "مساعد المدير الذكي (Store AI)"
-#define MyAppVersion "3.7"
+#define MyAppVersion "3.7.1"
 #define MyAppPublisher "Store AI Technologies"
 #define MyAppExeName "StoreAI.exe"
 

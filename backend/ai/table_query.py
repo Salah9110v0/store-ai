@@ -986,20 +986,24 @@ class TableQueryEngine:
         useful = [t for t in self.tables() if t.rows >= 5]
         return max(useful, key=lambda t: (bool(t.of("number")), bool(t.of("text")), t.rows), default=None)
 
+    def largest_tables(self, n: int) -> List[_Table]:
+        """The table this data is about, then the ones with the most rows."""
+        main = self._main_table()
+        return [main, *sorted((t for t in self._tables if t is not main and t.rows >= 5), key=lambda t: -t.rows)][:n] if main else []
+
     def overview(self, currency: str = "") -> List[Dict[str, Any]]:
         """Headline figures for the home page: the rows of the largest tables and their main amount."""
         try:
             table = self._main_table()
             if table is None:
                 return []
-            others = sorted((t for t in self._tables if t is not table and t.rows >= 5), key=lambda t: -t.rows)
             count = lambda t: {"title": f"عدد {t.title}", "sql": f"SELECT COUNT(*) FROM {self.q(t.name)}", "unit": "سجل", "icon": "icon-stock"}  # noqa: E731
             cards = [count(table)]
             for c in sorted((c for c in table.of("number") if c.money or not any(forms(w) & {"عدد", "count", "number"} for w in c.words)), key=lambda c: (not c.money, c.rate))[:2]:
                 agg, word = ("AVG", "متوسط") if c.rate else ("SUM", "مجموع")
                 cards.append({"title": f"{word} {plain_measure(c.label)}", "sql": f"SELECT ROUND({agg}({self.q(c.name)}), 2) FROM {self.q(table.name)}",
                               "unit": currency if c.money else "", "icon": "icon-revenue" if c.money else "icon-chart"})
-            cards += [count(t) for t in others[:4 - len(cards)]]
+            cards += [count(t) for t in self.largest_tables(5 - len(cards))[1:]]
             for c in sorted((c for c in table.of("text") if 2 <= c.distinct <= 60), key=lambda c: c.distinct):
                 if len(cards) < 4:
                     cards.append({"title": f"{c.label}: العدد", "sql": f"SELECT COUNT(DISTINCT {self.q(c.name)}) FROM {self.q(table.name)}", "unit": "", "icon": "icon-chart"})

@@ -191,9 +191,8 @@ class StoreAPIBridge:
     def _system_title(self, brand: Dict[str, Any], profile: Dict[str, Any]) -> str:
         if brand.get("company_name"):
             return brand["effective_title"]
-        english = str(profile.get("system_subtitle") or "")
-        if self.language == "en" and re.search("[A-Za-z]", english) and not re.search("[\u0600-\u06ff]", english) and not english.startswith("Universal"):
-            return english
+        if self.language == "en" and profile.get("system_subtitle"):
+            return profile["system_subtitle"]
         return profile.get("system_title", "لوحة إدارة المتجر الذكية")
 
     def get_active_source(self) -> Dict[str, Any]:

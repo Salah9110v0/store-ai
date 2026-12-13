@@ -19,6 +19,7 @@ from backend.ai.analyst import Analyst, asks_opinion, asks_why, is_open
 from backend.ai.translations import Translations
 from backend.lexicon import word_list
 from backend.ai.schema_profiler import SchemaProfiler
+from backend.ai.system_name import system_name
 from backend.ai.sql_builder import SQLBuilder, no_number, shape_problem, unnamed
 from backend.ai.chart_advisor import ChartAdvisor
 from backend.ai.report_formatter import ReportFormatter
@@ -57,12 +58,11 @@ class StoreAIEngine:
             hints_fn=lambda prompt: self.metrics.hints(prompt),
         )
         self.profiler = SchemaProfiler(
-            db=self.db,
-            get_llama_fn=lambda: self._get_llama(),
+            db=self.db, get_llama_fn=lambda: self._get_llama(),
             chat_fn=lambda llama, **kw: self._safe_chat_completion(llama, **kw),
             sanitize_fn=lambda sql, d=None: self._sanitize_sql_for_execution(sql, dialect=d),
             overview_fn=lambda currency: self.metrics.overview(currency) or self.any_table.overview(currency),
-            examples_fn=self.example_questions,
+            examples_fn=self.example_questions, name_fn=lambda: system_name(self.metrics, self.any_table),
         )
         self.chart_advisor = ChartAdvisor(
             db=self.db,

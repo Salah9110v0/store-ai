@@ -49,6 +49,7 @@ hidden_imports = [
     "backend.ai.table_query",
     "backend.ai.translations",
     "backend.ai.english",
+    "backend.ai.system_name",
     "backend.ai.english_labels",
     "backend.ui_language",
     "backend.database_mapper",

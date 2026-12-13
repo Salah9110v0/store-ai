@@ -5,9 +5,10 @@ import re
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from backend.ai.system_name import NO_DATA
 from backend.app_paths import get_default_profile_path
 
-PROFILE_VERSION = 5  # يتغير عند تغيير طريقة حساب المؤشرات حتى لا تُقرأ نسخة محفوظة قديمة
+PROFILE_VERSION = 6  # يتغير عند تغيير طريقة حساب المؤشرات حتى لا تُقرأ نسخة محفوظة قديمة
 
 
 def get_sql_dialect(db: Any) -> str:
@@ -106,10 +107,12 @@ class SchemaProfiler:
         sanitize_fn: Optional[Callable[[str, Optional[str]], str]] = None,
         overview_fn: Optional[Callable[[str], List[Dict[str, Any]]]] = None,
         examples_fn: Optional[Callable[[], List[str]]] = None,
+        name_fn: Optional[Callable[[], Tuple[str, str]]] = None,
     ):
         self.db = db
         self._overview_fn = overview_fn or (lambda currency: [])
         self._examples_fn = examples_fn or (lambda: [])
+        self._name_fn = name_fn or (lambda: NO_DATA)
         self._get_llama_fn = get_llama_fn or (lambda: None)
         self._chat_fn = chat_fn or (lambda llama, **kw: llama.create_chat_completion(**kw))
         self._sanitize_fn = sanitize_fn
@@ -235,23 +238,22 @@ class SchemaProfiler:
         p_name = primary_tbl["name"]
         p_cols = primary_tbl["columns"]
 
-        heuristic_title, heuristic_sub, heuristic_questions = self._build_heuristic_metadata(active_source, tables, primary_tbl)
+        heuristic_questions = self._build_heuristic_questions(active_source, tables, primary_tbl)
         heuristic_kpis = self._build_heuristic_kpis(tables_sorted, primary_tbl, detected_currency)
 
-        ai_profile = None
-        llama = None if known else self._get_llama_fn()
-        if known:
-            ai_profile = {"system_title": known.get("system_title"), "system_subtitle": known.get("system_subtitle"),
-                          "kpis": known.get("kpi_cards"), "suggested_questions": known.get("suggested_questions") or []}
-        elif llama:
-            ai_profile = self._query_llm_profile(llama, tables, p_name, detected_currency)
-
-        final_title = (ai_profile and ai_profile.get("system_title")) or heuristic_title
-        final_sub = (ai_profile and ai_profile.get("system_subtitle")) or heuristic_sub
-        # بيانات محل معروفة: أرقام محسوبة بتعريف ثابت بدل مؤشرات يقترحها النموذج
+        # بيانات معروفة: أرقام محسوبة بتعريف ثابت بدل مؤشرات يقترحها النموذج، فما في داعي نسأله
         store_kpis = self._overview_fn(detected_currency)
+        examples = self._examples_fn() if store_kpis else []
+        ai_profile = None
+        if known:
+            ai_profile = {"kpis": known.get("kpi_cards"), "suggested_questions": known.get("suggested_questions") or []}
+        elif not (store_kpis and examples):
+            llama = self._get_llama_fn()
+            ai_profile = self._query_llm_profile(llama, tables, p_name, detected_currency) if llama else None
+
+        final_title, final_sub = self._name_fn()
         candidate_kpis = store_kpis or (ai_profile and ai_profile.get("kpis")) or heuristic_kpis
-        final_questions = (store_kpis and self._examples_fn()) or (ai_profile and ai_profile.get("suggested_questions")[:6]) or heuristic_questions
+        final_questions = examples or (ai_profile and ai_profile.get("suggested_questions")[:6]) or heuristic_questions
 
         final_kpi_cards = self._validate_and_execute_kpis(candidate_kpis, heuristic_kpis, p_name, detected_currency)
 
@@ -279,9 +281,9 @@ class SchemaProfiler:
 
         return profile_data
 
-    def _build_heuristic_metadata(
+    def _build_heuristic_questions(
         self, active_source: str, tables: List[Dict[str, Any]], primary_tbl: Dict[str, Any]
-    ) -> Tuple[str, str, List[str]]:
+    ) -> List[str]:
         p_name = primary_tbl["name"]
         p_cols = primary_tbl["columns"]
         is_pc = "pc_store" in active_source.lower() or "branches" in [t["name"].lower() for t in tables]
@@ -290,60 +292,34 @@ class SchemaProfiler:
         is_stores = "stores" in active_source.lower() or "stores" in p_name.lower() or "store_sales" in [c.lower() for c in p_cols]
 
         if is_pc:
-            return (
-                "نظام إدارة متجر الحواسيب والإلكترونيات",
-                "Electronics & PC Store Intelligence",
-                [
-                    "شو أفضل صنف بالبيع؟", "تقرير جرد شامل لكافة المنتجات والأسعار",
-                    "مبيعات وأرباح آخر يوم", "كشف النواقص والقطع التي أوشكت على النفاد",
-                    "استعراض مخزون كروت الشاشة والمعالجات", "فحص التوفر في الفروع",
-                ],
-            )
+            return [
+                "شو أفضل صنف بالبيع؟", "تقرير جرد شامل لكافة المنتجات والأسعار",
+                "مبيعات وأرباح آخر يوم", "كشف النواقص والقطع التي أوشكت على النفاد",
+                "استعراض مخزون كروت الشاشة والمعالجات", "فحص التوفر في الفروع",
+            ]
         if is_fashion:
-            return (
-                "نظام إدارة متجر الأزياء والموضة",
-                "Fashion Boutique & Apparel Analytics",
-                [
-                    "شو أفضل صنف بالبيع؟", "تقرير جرد شامل لكافة المنتجات والأسعار",
-                    "مبيعات وأرباح آخر يوم", "كشف النواقص والقطع التي أوشكت على النفاد",
-                    "تحليل متوسط أسعار المنتجات بحسب الأقسام والتصنيفات", "مبيعات الفروع ومقارنتها",
-                ],
-            )
+            return [
+                "شو أفضل صنف بالبيع؟", "تقرير جرد شامل لكافة المنتجات والأسعار",
+                "مبيعات وأرباح آخر يوم", "كشف النواقص والقطع التي أوشكت على النفاد",
+                "تحليل متوسط أسعار المنتجات بحسب الأقسام والتصنيفات", "مبيعات الفروع ومقارنتها",
+            ]
         if is_steam:
-            return (
-                "نظام إدارة وتحليل مكتبة ألعاب Steam",
-                "Steam Games Analytics & Platform Hub",
-                [
-                    "ما هي الألعاب الأكثر تقييماً إيجابياً؟", "أعلى 10 ألعاب سعراً في المنصة",
-                    "كم عدد الألعاب حسب منصات التشغيل المدعومة؟", "تحليل متوسط الأسعار بحسب التصنيفات والأنواع",
-                    "الألعاب المجانية الأعلى شعبية ومتوسط ساعات اللعب", "توزيع الألعاب حسب التقييم والناشرين",
-                ],
-            )
+            return [
+                "ما هي الألعاب الأكثر تقييماً إيجابياً؟", "أعلى 10 ألعاب سعراً في المنصة",
+                "كم عدد الألعاب حسب منصات التشغيل المدعومة؟", "تحليل متوسط الأسعار بحسب التصنيفات والأنواع",
+                "الألعاب المجانية الأعلى شعبية ومتوسط ساعات اللعب", "توزيع الألعاب حسب التقييم والناشرين",
+            ]
         if is_stores:
-            return (
-                "نظام إدارة شبكة ومبيعات المتاجر",
-                "Retail Chain Performance & Store Analytics",
-                [
-                    "ما هي المتاجر الأعلى مبيعاً؟", "المتاجر الأكثر جذباً للعملاء يومياً",
-                    "كم متوسط مبيعات المتاجر؟", "ترتيب الفروع حسب توفر البضائع",
-                    "المتاجر ذات المساحة الكبيرة وأدائها المالي", "كشف المتاجر ذات الأداء الأقل وبحاجة لدعم",
-                ],
-            )
-        db_label = ((self.db.config.get("cloud_config") or {}).get("database") or "").strip()
-        clean_display = (
-            os.path.splitext(os.path.basename(active_source))[0].replace("_", " ").title()
-            if active_source
-            else (db_label or "البيانات")
-        )
-        return (
-            f"نظام إدارة وتحليل {clean_display}",
-            "Universal Data & Business Intelligence Hub",
-            [
-                f"عرض أهم السجلات في جدول {p_name}", "تحليل إجمالي وأعلى القيم المسجلة",
-                f"تقرير إحصائي شامل لجدول {p_name}", "المقارنة والترتيب حسب أهم الأعمدة",
-                "كشف السجلات ذات القيم الاستثنائية", "ملخص تنفيذي للمؤشرات العامة",
-            ],
-        )
+            return [
+                "ما هي المتاجر الأعلى مبيعاً؟", "المتاجر الأكثر جذباً للعملاء يومياً",
+                "كم متوسط مبيعات المتاجر؟", "ترتيب الفروع حسب توفر البضائع",
+                "المتاجر ذات المساحة الكبيرة وأدائها المالي", "كشف المتاجر ذات الأداء الأقل وبحاجة لدعم",
+            ]
+        return [
+            f"عرض أهم السجلات في جدول {p_name}", "تحليل إجمالي وأعلى القيم المسجلة",
+            f"تقرير إحصائي شامل لجدول {p_name}", "المقارنة والترتيب حسب أهم الأعمدة",
+            "كشف السجلات ذات القيم الاستثنائية", "ملخص تنفيذي للمؤشرات العامة",
+        ]
 
     def _build_heuristic_kpis(
         self, tables_sorted: List[Dict[str, Any]], primary_tbl: Dict[str, Any], detected_currency: str
@@ -423,8 +399,6 @@ class SchemaProfiler:
 
 المطلوب: توليد JSON فقط بالشكل التالي:
 {{
-  "system_title": "اسم النظام بالعربية المناسب لمجال هذه البيانات",
-  "system_subtitle": "Subtitle in English",
   "kpis": [
     {{"title": "عنوان المؤشر 1", "sql": "SELECT COUNT(*) FROM [{p_name}]", "unit": "سجل", "icon": "icon-stock"}},
     {{"title": "عنوان المؤشر 2", "sql": "استعلام SQL يرجع رقماً واحداً", "unit": "{detected_currency}", "icon": "icon-revenue"}},

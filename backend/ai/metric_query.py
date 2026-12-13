@@ -633,6 +633,11 @@ class MetricQueryEngine:
             self._values[field] = found
         return self._values[field]
 
+    def names(self, field: str) -> List[str]:
+        """The different products, categories or branches of the store."""
+        self._load()
+        return [value for value, _ in self._field_values(field)]
+
     def _shared_names(self) -> Set[str]:
         """Customer names that belong to more than one customer."""
         if "shared" not in self._values:
