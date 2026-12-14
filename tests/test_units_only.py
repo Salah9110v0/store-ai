@@ -149,3 +149,23 @@ def test_suggested_questions_can_be_answered(chain, question):
     assert offered and "كشف النواقص" not in offered
     for other in offered:
         assert ai.process_manager_request(other)["scenario"] != "no_answer", other
+
+
+@pytest.mark.parametrize("question", ["مبيعات فرع 7", "مبيعات فرع 7 كل شهر", "كم بعنا بفرع رقم 100?", "sales of branch 7"])
+def test_a_branch_that_does_not_exist_is_said_so(chain, question):
+    """The 7 was once looked for in the names of the items, and their sales were shown as the branch's."""
+    answer = chain[1].process_manager_request(question)
+    assert answer["scenario"] == "no_answer" and any(w in said(answer) for w in ("ما لقيت فرع", "There is no branch")), said(answer)
+
+
+def test_names_of_the_demo_store_with_numbers(tmp_path):
+    from backend.app_paths import get_app_root
+    with open(tmp_path / "config.json", "w", encoding="utf-8") as f:
+        json.dump({"source_type": "excel", "file_path": get_app_root() + "/data/demo_store.xlsx"}, f)
+    db = UniversalDataConnector(config_path=str(tmp_path / "config.json"))
+    ai = StoreAIEngine(db)
+    ai._get_llama = lambda: None
+    for question in ("مبيعات فرع 3", "sales of branch 3", "مبيعات فرع 3 كل شهر", "مبيعات زبون 5"):
+        assert ai.process_manager_request(question)["scenario"] == "no_answer", question
+    assert "3 قطع" in said(ai.process_manager_request("مبيعات طقم 3 قطع"))
+    db.engine.dispose()

@@ -744,6 +744,24 @@ class MetricQueryEngine:
         except Exception:
             return []
 
+    def _unknown_number(self, text: str) -> Optional[Tuple[str, str, List[str]]]:
+        """"فرع 3" where no branch is called 3. Otherwise the 3 is found in the name of some item and its sales are shown."""
+        for m in re.finditer(r"\b(\w+)(?: رقم)? (\d+)\b(?! (?:من|ايام|يوم|اصناف|منتجات|مرات))", text):
+            noun = next((f for f in _forms(m[1]) if f in DIM_NOUNS and not DIM_NOUNS[f][1] and DIM_NOUNS[f][0] in ("branch", "customer", "employee", "dept", "category")), "")
+            names = self._field_values(DIM_NOUNS[noun][0]) if noun else []
+            if noun and not any(m[2] in vt for _, vts in names for vt in vts) and DIM_NOUNS[noun][0] not in self._wide:  # of very many names only some are read
+                return noun, m[2], [v for v, _ in names]
+        return None
+
+    def no_such_number(self, prompt: str) -> str:
+        from backend.ai.english import question_to_arabic
+        try:
+            self._load()
+            unknown = self._unknown_number(" ".join(_tokens(prompt if re.search(r"[\u0600-\u06ff]", prompt) else question_to_arabic(prompt))))
+        except Exception:
+            return ""
+        return f"ما لقيت {unknown[0]} {unknown[1]} ببياناتك. الموجود عندك مثلاً: {'، '.join(unknown[2][:5])}." if unknown and unknown[2] else ""
+
     def missing_data_note(self, prompt: str) -> str:
         """Explain that the data has no such information, or an empty string."""
         text = " ".join(_tokens(prompt))
@@ -754,6 +772,8 @@ class MetricQueryEngine:
             names = normalize_arabic(" ".join([t for t in src._cols] + [c for cols in src._cols.values() for c in cols]))
         except Exception:
             return ""
+        if unknown := self.no_such_number(prompt):
+            return unknown
         asked = {f for w in text.split() for f in _lex(w)}
         for label, words, evidence in MISSING_CONCEPTS + (MISSING_IN_SALES if src.sales else []):
             if asked & set(words.split()) and not any(normalize_arabic(e) in names for e in evidence.split()):
@@ -1323,6 +1343,8 @@ class MetricQueryEngine:
         if share:
             text = re.sub(r"\b(?:كم|قديش|اديش|(?:ال)?نسبه)\b", " ", text)
             text = re.sub(r"\b(?:من|الي) (?:(?:ال)?(?:مجموع|اجمالي) )?(?:ال)?(?:مبيعات|مبيعاتنا|كل|دخل|دخلنا)(?: (?:كلها|كله|الكليه|الكلي|ككل))?\b", " ", text)
+        if self._unknown_number(text):
+            return None
         # "أكثر إشي" names no group when the question already has one (زبون، فرع، قسم...)
         if any(DIM_NOUNS.get(f, ("product",))[0] != "product" for w in text.split() for f in _forms(w)):
             text = re.sub(r"\b(?:اشي|شي)\b", " ", text)

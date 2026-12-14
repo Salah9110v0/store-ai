@@ -240,6 +240,8 @@ _PHRASES = [
     (r"ما قدرت أجاوب على هذا السؤال", "I could not answer this question"),
     (r"جرّب صيغة مثل: (.*?) أو: ", r"Try something like: \1 or: "),
     (r"هذا سؤال عن المستقبل، وأنا أحسب من المبيعات المسجلة فقط وما بتوقع أرقام قادمة\.", "This is about the future. I only calculate from recorded sales and do not predict numbers."),
+    (r"ما لقيت (?:فرع|branch) (\d+) ببياناتك\. الموجود عندك مثلاً: ", r"There is no branch \1 in your data. What there is, for example: "), (r"ما لقيت (?:زبون|عميل|customer) (\d+) ببياناتك\. الموجود عندك مثلاً: ", r"There is no customer \1 in your data. What there is, for example: "),
+    (r"ما لقيت (?:موظف|employee) (\d+) ببياناتك\. الموجود عندك مثلاً: ", r"There is no employee \1 in your data. What there is, for example: "), (r"ما لقيت \S+ (\d+) ببياناتك\. الموجود عندك مثلاً: ", r"There is no number \1 in your data. What there is, for example: "),
     (r"بياناتك المتصلة ما فيها معلومات عن (.*?)، فما بقدر أجاوب على هذا السؤال منها\.", r"Your data has no information about \1, so I cannot answer this from it."),
     (r"ما بعرف تواريخ المناسبات\. اكتب الفترة بالتاريخ(?:، مثل: كم مبيعاتنا من (\S+) إلى ([^\s.]+))?\.?", r"I do not know the dates of holidays. Please write the period as dates, such as: sales from \1 to \2."),
     (r"بياناتك فيها تاريخ البيع بدون الساعة، فما بقدر أفصل الصبح عن المسا\.", "Your data has the sale date without the time, so I cannot separate morning from evening."),

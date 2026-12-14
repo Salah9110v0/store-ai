@@ -263,7 +263,7 @@ class StoreAIEngine:
                 answer = next(filter(None, (self.metrics.answer(q, last_shop, currency) for q in tries)), None)
             if shop and not english and answer is None and resolved_prompt != user_prompt:
                 answer = self.metrics.answer(resolved_prompt, last_shop, currency)
-            if answer is None:
+            if answer is None and not (shop and self.metrics.no_such_number(user_prompt)):
                 answer = self.any_table.answer(user_prompt, self.last_metric_spec, currency)
             if answer:
                 self.last_metric_spec = answer["spec"]
