@@ -210,6 +210,7 @@ def fact_of(answer: Dict[str, Any], currency: str = "", last_day: str = "") -> T
 
     show = lambda v, kind: MetricQueryEngine.format_value(v, kind, currency)  # noqa: E731
     rows, columns, spec = answer["rows"], answer["columns"], answer["spec"]
+    spoken = lambda v: MetricQueryEngine._spoken(v, str(spec.get("dim") or ""))  # noqa: E731
     dates = re.compile(r" ?\(من \d{4}-\S+ إلى \d{4}-[\d-]+\)")
     summary = dates.sub("", answer["summary"])
     heading = re.sub(r"^العدد \((.*?)\)", r"عدد \1", dates.sub("", answer["title"]).replace(" | ", " - "))  # with its conditions, or "cancelled only" would be lost
@@ -229,7 +230,7 @@ def fact_of(answer: Dict[str, Any], currency: str = "", last_day: str = "") -> T
         text = f"{label} {'نزلت' if new < old else 'طلعت'}{change}: كانت {show(round(old, 2), kind)} {before}، وصارت {show(round(new, 2), kind)} ب{after}."
         if name and len(rows) > 1 and new != old:
             worst = min(rows, key=lambda r: r["الفرق"]) if new < old else max(rows, key=lambda r: r["الفرق"])
-            text += f" أكبر {'نزول' if new < old else 'زيادة'} كان من {worst[name]}: {show(abs(worst['الفرق']), kind)}."
+            text += f" أكبر {'نزول' if new < old else 'زيادة'} كان من {spoken(worst[name])}: {show(abs(worst['الفرق']), kind)}."
         note = re.search(r"انتبه: .*?(?:\.|$)", answer["summary"])
         return "📉 التغيّر" if new < old else "📈 التغيّر", text + (f" {note[0]}" if note else "")
     main = answer.get("main")
@@ -239,7 +240,7 @@ def fact_of(answer: Dict[str, Any], currency: str = "", last_day: str = "") -> T
         return heading, summary
     name, label = columns[0][0], next(text for a, text, _ in columns if a == main)
     ranked = sorted((r for r in rows if r.get(main) is not None), key=lambda r: -float(r[main]))
-    pair = lambda r: f"{r[name]} ({show(r[main], kind)})"  # noqa: E731
+    pair = lambda r: f"{spoken(r[name])} ({show(r[main], kind)})"  # noqa: E731
     if re.fullmatch(r"\d{4}-\d{2}", str(ranked[0][name])):
         months = sorted(ranked, key=lambda r: str(r[name]))
         if len(months) > 2 and last_day[:7] == months[-1][name] and last_day[8:10] < "28":

@@ -106,6 +106,8 @@
     aiAnalyzingOverlay: document.getElementById('ai-analyzing-overlay'),
     analyzingTitle: document.getElementById('analyzing-title'),
     analyzingSub: document.getElementById('analyzing-sub'),
+    analyzingFill: document.getElementById('analyzing-fill'),
+    btnCancelLoading: document.getElementById('btn-cancel-loading'),
 
     // Quick Suggestions Container
     chatQuickSuggestions: document.getElementById('chat-quick-suggestions'),
@@ -255,8 +257,22 @@
       console.warn('First-run check failed:', e);
     }
 
+    await waitForFirstRead();
     await refreshAllData();
     watchDataChanges();
+  }
+
+  // ملف كبير بينقرأ لأول مرة: النافذة بتفتح فوراً، وبنعرض وين وصلت القراءة
+  async function waitForFirstRead() {
+    if (!pyApi || typeof pyApi.get_load_progress !== 'function') return;
+    let progress = await pyApi.get_load_progress();
+    if (!progress || !progress.active) return;
+    showAnalyzingOverlay(t('بقرأ بياناتك...'));
+    while (progress && progress.active) {
+      await new Promise((done) => setTimeout(done, 1000));
+      progress = await pyApi.get_load_progress();
+    }
+    hideAnalyzingOverlay();
   }
 
   // البيانات تتغير مع كل بيعة: نسأل كل 10 ثواني، وإذا في جديد نحدّث الأرقام والصفحة المفتوحة بدون ما نقاطع المستخدم
@@ -357,6 +373,11 @@
     // New Session & Clear
     elements.btnNewSession.addEventListener('click', createNewSession);
     elements.btnClearAllSessions.addEventListener('click', clearAllSessions);
+
+    elements.btnCancelLoading.addEventListener('click', () => {
+      elements.btnCancelLoading.classList.add('hidden');
+      pyApi.cancel_loading();
+    });
 
     // Modal AI Diagnostics & Memory Actions
     if (elements.btnModalTestAi) {
@@ -680,11 +701,34 @@
     if (elements.analyzingTitle) elements.analyzingTitle.textContent = title || '';
     if (elements.analyzingSub) elements.analyzingSub.textContent = sub || '';
     elements.aiAnalyzingOverlay.classList.remove('hidden');
+    clearInterval(loadingTimer);
+    if (pyApi && typeof pyApi.get_load_progress === 'function') loadingTimer = setInterval(() => showLoadProgress(sub || ''), 1000);
+  }
+
+  let loadingTimer = null;
+  async function showLoadProgress(sub) {
+    const progress = await pyApi.get_load_progress().catch(() => null);
+    if (elements.aiAnalyzingOverlay.classList.contains('hidden')) return;
+    const active = Boolean(progress && progress.active);
+    elements.analyzingFill.classList.toggle('measured', active);
+    elements.analyzingFill.style.width = active ? `${Math.max(progress.done, 1)}%` : '';
+    elements.btnCancelLoading.classList.toggle('hidden', !active);
+    if (!active) {
+      elements.analyzingSub.textContent = sub;
+      return;
+    }
+    const minutes = progress.seconds_left === null ? null : Math.ceil(progress.seconds_left / 60);
+    const left = minutes === null ? '' : minutes <= 1 ? t('باقي أقل من دقيقة.') : minutes === 2 ? t('باقي حوالي دقيقتين.') : t('باقي حوالي {n} دقائق.', { n: minutes });
+    elements.analyzingSub.textContent = `${t('ملف كبير: انقرأ {done}% ({rows} سطر).', { done: progress.done, rows: progress.rows.toLocaleString('en-US') })} ${left}`;
   }
 
   function hideAnalyzingOverlay() {
     if (!elements.aiAnalyzingOverlay) return;
     elements.aiAnalyzingOverlay.classList.add('hidden');
+    clearInterval(loadingTimer);
+    elements.analyzingFill.classList.remove('measured');
+    elements.analyzingFill.style.width = '';
+    elements.btnCancelLoading.classList.add('hidden');
   }
 
   function renderQuickSuggestions(questions) {
@@ -1183,7 +1227,7 @@
       const titles = [
         ['title-chart-trend', data.sales_trend, 'المبيعات كل شهر'],
         ['title-chart-top', data.top_products, 'الأصناف الأكثر مبيعاً'],
-        ['title-chart-categories', data.categories, 'المبيعات حسب القسم']
+        ['title-chart-categories', data.categories, data.categories && data.categories.by === 'branch' ? 'المبيعات حسب الفرع' : 'المبيعات حسب القسم']
       ];
       titles.forEach(([id, chart, fallback]) => {
         document.getElementById(id).textContent = (chart && chart.title) || t(fallback);
@@ -1257,15 +1301,19 @@
   // أعمدة أفقية مرتبة: أسماء الأصناف بتنقرأ كاملة، والرقم مكتوب بآخر العمود
   function drawBars(canvas, labels, values, name) {
     const rtl = document.documentElement.dir === 'rtl';
-    return new Chart(canvas.getContext('2d'), {
+    const ctx = canvas.getContext('2d');
+    ctx.font = '600 12px Cairo, sans-serif';
+    const room = Math.ceil(Math.max(0, ...values.map(v => ctx.measureText(formatNumber(v)).width))) + 14; // for the number after the longest bar
+    return new Chart(ctx, {
       type: 'bar',
       data: { labels, datasets: [{ label: name, data: values, backgroundColor: cssColor('--c1'), borderRadius: 4, borderSkipped: 'start', maxBarThickness: 22, categoryPercentage: 0.72 }] },
       plugins: [barLabels],
       options: chartOptions({
         indexAxis: 'y',
         plugins: { valueLabels: true },
+        layout: { padding: rtl ? { left: room } : { right: room } },
         scales: {
-          x: { reverse: rtl, grace: '22%', display: false },
+          x: { reverse: rtl, display: false },
           y: { position: rtl ? 'right' : 'left', grid: { display: false }, border: { color: cssColor('--rule-strong') }, ticks: { color: cssColor('--ink') } }
         }
       })
@@ -2206,6 +2254,7 @@
     if (!strip) return;
     strip.classList.toggle('hidden', !comp || !comp.has_comparison);
     if (!comp || !comp.has_comparison) return;
+    if (comp.unit) curr = t(comp.unit);
     [['weekly', comp.weekly], ['monthly', comp.monthly]].forEach(([key, data]) => {
       if (!data) return;
       document.getElementById(`comp-${key}-val`).textContent = `${formatNumber(data.current)} ${curr}`.trim();
@@ -2215,7 +2264,7 @@
       deltaEl.textContent = !known ? '' : delta === 0 ? t('نفس الفترة اللي قبلها')
         : t(delta > 0 ? 'زادت {n}%' : 'نزلت {n}%', { n: Math.abs(delta) });
       deltaEl.className = `period-delta-badge ${known && delta !== 0 ? (delta > 0 ? 'up' : 'down') : ''}`;
-      document.getElementById(`comp-${key}-sub`).textContent = t('الفترة اللي قبلها {previous}، وعدد الفواتير {now} مقابل {before}', {
+      document.getElementById(`comp-${key}-sub`).textContent = t(comp.has_invoices === false ? 'الفترة اللي قبلها {previous}' : 'الفترة اللي قبلها {previous}، وعدد الفواتير {now} مقابل {before}', {
         previous: `${formatNumber(data.previous)} ${curr}`.trim(), now: formatNumber(data.current_tx), before: formatNumber(data.previous_tx)
       });
     });

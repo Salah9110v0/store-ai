@@ -1,5 +1,4 @@
 """Thin backward-compatible facade over the modular `backend.ai` package."""
-
 import os
 import re
 import sys
@@ -9,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.data_connector import UniversalDataConnector
+from backend.arabic_text import with_iso_dates
 from backend.ai.llm_runtime import LLMRuntime
 from backend.ai.intent_analyzer import IntentAnalyzer, normalize_arabic
 from backend.ai.advisor import GREETING_REPLY, build_advice, build_item_report, is_advice_question, is_greeting
@@ -24,6 +24,7 @@ from backend.ai.sql_builder import SQLBuilder, no_number, shape_problem, unnamed
 from backend.ai.chart_advisor import ChartAdvisor
 from backend.ai.report_formatter import ReportFormatter
 
+MODEL_SQL_SECONDS = 20
 
 class StoreAIEngine:
     """
@@ -72,7 +73,7 @@ class StoreAIEngine:
             retry_sql_fn=lambda p, sql, err: self.retry_sql_with_llm(p, sql, err),
             metrics=self.metrics, any_table=self.any_table,
         )
-        self.formatter = ReportFormatter(currency_fn=lambda: self.detect_currency_symbol(), examples_fn=self.example_questions, is_shop_fn=lambda: not self.any_table.covers_everything())
+        self.formatter = ReportFormatter(self.detect_currency_symbol, self.example_questions, lambda: not self.any_table.covers_everything(), self.metrics.missing_data_note)
         self.analyst = Analyst(self.runtime.ask, self.metrics, self.any_table)
 
     def example_questions(self) -> List[str]:
@@ -198,7 +199,7 @@ class StoreAIEngine:
         sql = self.generate_sql_with_llm(prompt)
         if not sql:
             return "", [], [], False
-        columns, rows, error = self.db.execute_query(sql)
+        columns, rows, error = self.db.execute_query(sql, seconds=MODEL_SQL_SECONDS)
         one_number = asks_for_one_number(prompt)
         asked = " ".join([h["user"] for h in self.conversation_history[-2:]] + [prompt])
 
@@ -231,7 +232,7 @@ class StoreAIEngine:
                 )
             retry_sql = self.retry_sql_with_llm(prompt, sql, feedback)
             if retry_sql:
-                r_cols, r_rows, r_err = self.db.execute_query(retry_sql)
+                r_cols, r_rows, r_err = self.db.execute_query(retry_sql, seconds=MODEL_SQL_SECONDS)
                 if not r_err and (error or not unusable(r_rows, retry_sql)):
                     sql, columns, rows, error = retry_sql, r_cols, r_rows, r_err
         if error or not_one_number(rows) or unnamed(rows, prompt) or no_number(rows, words) or problem_of(sql) or not any(v is not None for row in rows for v in row.values()):
@@ -239,13 +240,12 @@ class StoreAIEngine:
         return sql, columns, rows, True
 
     def process_manager_request(self, user_prompt: str) -> Dict[str, Any]:
-        """Answer in order of reliability: computed metrics, fixed reports, the model, then an honest "I don't know"."""
-        why, user_prompt = asks_why(user_prompt) or asks_opinion(user_prompt), self.analyst.subject(user_prompt, self.conversation_history)
+        """Computed metrics first, then fixed reports, the model, and an honest "I don't know"."""
+        why = asks_why(user_prompt) or asks_opinion(user_prompt)
+        user_prompt = self.analyst.subject(with_iso_dates(user_prompt, self.metrics.latest_date()), self.conversation_history)
         self.extract_and_update_entities(user_prompt)
         resolved_prompt = self.resolve_context_prompt(user_prompt)
-        currency = self.detect_currency_symbol()
-
-        report = None
+        currency, report = self.detect_currency_symbol(), None
         advice = build_item_report(self.db, self.metrics, user_prompt, currency)
         if advice is None and is_advice_question(user_prompt):
             advice = build_advice(self.db, self.metrics, currency)
@@ -302,7 +302,7 @@ class StoreAIEngine:
         if is_english(user_prompt, self.ui_language) and not self.any_table.covers_everything() and "كشف النواقص" in question_to_arabic(user_prompt):
             resolved_prompt = "كشف النواقص"
         intent = self.analyze_arabic_intent(resolved_prompt)
-        note = GREETING_REPLY if is_greeting(user_prompt) else self.metrics.missing_data_note(user_prompt)
+        note = GREETING_REPLY if is_greeting(user_prompt) else self.metrics.missing_data_note(question_to_arabic(user_prompt) if is_english(user_prompt, self.ui_language) else user_prompt)
         open_question = is_open(user_prompt)
         if note and not (open_question and self.any_table.covers_everything() and "المستقبل" not in note):  # "الموظفين" may be the agents of a call center
             return self.formatter.format_no_answer(user_prompt, note=note)

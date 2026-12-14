@@ -70,6 +70,8 @@ def _rules():
         (r"\b(?:stock|inventory) value\b|\bvalue of (?:the |our )?(?:stock|inventory)\b", "قيمه المخزون"),
         (rf"\b(?:which |what )?{_THING} (?:that )?(?:did not|didn't|didnt|have not|haven't|never) (?:sell|sold|been sold)", lambda m: f"{_thing(m[1], True)} اللي ما انباعت"),
         (r"\bunsold (?:products?|items?)", "اصناف اللي ما انباعت"),
+        (rf"\b(?:which |what )?(?:{_THING} )?(?:that )?(?:are |were |was |got )?(?:viewed|seen|clicked|views?|added to (?:the )?cart)(?: a lot| the most| many times)? (?:but|and) (?:were |was |are )?(?:never|not|nobody) (?:been )?(?:bought|purchased|sold)(?: them)?",
+         "اصناف اللي ما انباعت"),
         (r"\bhow many (.+?) (?:are |do we have )?(?:left|in stock|remaining|available)\b", r"كم \1 بالمخزون"),
         # how much and how many
         (r"\bhow many (?:units|pieces|quantities)(?: of)?", "كم قطعه"),
@@ -77,6 +79,7 @@ def _rules():
         (rf"\b(?:how many|number of|count of|count) (?:different |the |our )?{_THING}", lambda m: f"كم {t1(m)}"),
         (r"\bhow much (?:money )?(?:did we|have we|do we) (?:make|made|earn|earned|sell|sold)", "كم مبيعات"),
         (r"\bhow much (?:did we|have we) (?:profit|gain)\b", "كم ربحنا"),
+        (r"\b(?:did|do|have|does) (?:we|i|you|they) (?:make|made|earn|earned)\b", " "),
         (r"\bhow much (?:did|has|have) (.+?) (?:spent|spend|buy|bought|paid|pay)\b", r"كم اشترى \1"),
         (r"\bhow much (?:does|is|are) (?:the |an? )?(.+?)(?: cost)?$", r"كم سعر \1"),
         (r"\b(?:average|avg|mean) (?:invoice|order|basket|receipt|bill|transaction)(?: value| size| amount| total)?", "متوسط قيمه الفاتوره"),
@@ -255,7 +258,11 @@ _PHRASES = [
     (r"آخر تاريخ بيع في البيانات هو (\S+?)\.", r"The last sale date in the data is \1."),
     (r"أكبر تأثير من (.*?) بفرق ", r"The biggest effect came from \1 with a difference of "),
     (r"كل الأصناف(?: المسجلة بالمبيعات| التي عليها مخزون)? انباع منها شيء", "Every item had at least one sale"),
-    (r"عدد الأصناف اللي كانت تنباع وما انباعت(.*?): (\d+)، أهمها: (.*?) \(آخر بيع ", r"Items that used to sell and did not sell\1: \2, first of them: \3 (last sale "),
+    (r"نسبة (?:purchases|مرات الشراء) (?:of|من) (?:views|المشاهدات) %", "conversion rate, purchases as % of views"), (r"نسبة (.+?) (?:of|من) (.+?) %", r"\1 as % of \2"),
+    (r"القطع المرتجعة(.*?): ([\d,.]+)، على ([\d,]+) مرة \(السطور اللي كميتها بالسالب\)", r"Returned units\1: \2, in \3 rows (those with a quantity below zero)"),
+    (r"بياناتك فيها عدد القطع المباعة بس، بدون أسعار، فما بقدر أحسب مبالغ أو أرباح\. ضيف عمود السعر حتى أقدر\.", "Your data only has the number of units sold, without prices, so I cannot work out amounts or profit. Add a price column and I can."),
+    (r"عدد الأصناف اللي انشافت وما انباع منها إشي(.*?): ([\d,]+)\. أكثر صنف منها: (.*?) \(", r"Items that were viewed and never bought\1: \2. The most viewed of them: \3 ("),
+    (r"عدد الأصناف اللي كانت تنباع وما انباعت(.*?): ([\d,]+)، أهمها: (.*?) \(آخر بيع ", r"Items that used to sell and did not sell\1: \2, first of them: \3 (last sale "),
     (r"عدد الأصناف التي عليها مخزون ولم تُبع(.*?): (\d+)، أعلاها مخزوناً: ", r"Items in stock that did not sell\1: \2, with the most stock: "),
     (r"عدد الأصناف المطابقة: (\d+)، مرتبة من الأعلى سعراً إلى الأقل\.", r"Matching items: \1, sorted from the highest price to the lowest."),
     (r"ما في ترتيب رقم (\d+)(.*?): عدد النتائج (\d+) فقط\.", r"There is no place number \1\2: only \3 results."),
@@ -286,7 +293,7 @@ _PHRASES = [
     (r"قبل (?=\d{4})", "before "), (r"بعد (?=\d{4})", "after "),
     (r"الساعة من (\S+) إلى (\S+)", r"\1 to \2"),
     # conditions
-    (r" لكل الفترة المسجلة", " over all recorded data"), (r" خلال ", " in "), (r"^خلال ", "In "), (r" ضمن ", " for "), (r"باستثناء ", "except "), (r"ما عدا ", "not "),
+    (r" لكل الفترة المسجلة", " over all recorded data"), (r" خلال ", " in "), (r"^خلال ", "In "), (r" ضمن العروض", " on promotion"), (r" ضمن المبيعات اللي بدون عروض", " not on promotion"), (r"المبيعات اللي بدون عروض", "not on promotion"), (r"(?<!\w)العروض(?!\w)", "on promotion"), (r" ضمن ", " for "), (r"باستثناء ", "except "), (r"ما عدا ", "not "),
     (r"غير مسجل لسا", "not recorded yet"), (r"غير مسجل", "not recorded"), (r"(?<=: )مسجل", "recorded"),
     (r"(?:بقيمة )?بين (\S+) و ?(\d\S*)", r"between \1 and \2"), (r"بقيمة أكثر من ", "above "), (r"بقيمة أقل من ", "below "), (r"بقيمة ", "worth "), (r"بفرق ", "a difference of "),
     (r"الذين اشتروا أكثر من مرتين", "who bought more than twice"), (r"الذين اشتروا أكثر من مرة", "who bought more than once"), (r"الذين اشتروا أكثر من (\d+) مرات", r"who bought more than \1 times"),
@@ -330,6 +337,9 @@ def isolated(name: str) -> str:
     return f"\u2068{name}\u2069" if ARABIC.search(name) else name
 
 
+_KINDS = {"فرع": "branch", "صنف": "item", "تصنيف": "category", "قسم": "department", "موظف": "employee"}
+
+
 def text_to_english(text: Any, names: Optional[Dict[str, str]] = None, stored: Iterable[str] = ()) -> Any:
     """One text of the app in English. `names` are column and table names, `stored` are values of the data: both are left alone."""
     if not isinstance(text, str) or not ARABIC.search(text):
@@ -340,6 +350,7 @@ def text_to_english(text: Any, names: Optional[Dict[str, str]] = None, stored: I
         kept.append(value)
         return f"§{len(kept) - 1}§"
 
+    text = re.sub(r"(?<!\w)(فرع|صنف|تصنيف|قسم|موظف) (\d+)(?!\w)", lambda m: f"{_KINDS[m[1]]} {m[2]}", text)
     shown = {**{v: v for v in stored if v and ARABIC.search(v)}, **(names or {})}
     for arabic in sorted(shown, key=len, reverse=True):
         text = re.sub(rf"(?<!\w){re.escape(arabic)}(?!\w)", lambda m, s=shown[arabic]: keep(s), text)
@@ -374,7 +385,7 @@ def _suggest(text: str) -> str:
 def report_to_english(report: Dict[str, Any], names: Dict[str, str], stored: Iterable[str]) -> Dict[str, Any]:
     """The report of a chat answer in English; the rows and the SQL stay as they are."""
     report = {**report, "deep_analysis": _suggest(report.get("deep_analysis") or ""), "suggested_questions": [SUGGESTED.get(q, q) for q in report.get("suggested_questions") or []]}
-    stored = set(stored) | {str(v) for row in report.get("data") or [] for v in row.values() if isinstance(v, str) and len(v) > 1}
+    stored = set(stored) | {str(v) for row in report.get("data") or [] for k, v in row.items() if k != "الفترة" and isinstance(v, str) and len(v) > 1}
 
     def walk(value: Any, key: str = "") -> Any:
         if key in ("data", "sql", "sql_query", "prompt", "scenario", "format_type", "answered_by", "color"):

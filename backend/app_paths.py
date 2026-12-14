@@ -53,6 +53,25 @@ def get_cache_dir() -> str:
     return cache_dir
 
 
+def get_large_cache_dir(source: str) -> str:
+    """مكان نسخة الملف الكبير: بجانب الملف إذا كان على قرص غير قرص ويندوز، حتى ما يتعب قرص النظام ويعبّي"""
+    default = get_cache_dir()
+    drive = os.path.splitdrive(os.path.abspath(source))[0].lower()
+    system = os.environ.get("SystemDrive", "C:").lower()
+    if os.environ.get("STORE_AI_CACHE_DIR", "").strip() or len(drive) != 2 or drive == system:
+        return default
+    folder = os.path.join(os.path.dirname(os.path.abspath(source)), "StoreAI_cache")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        probe = os.path.join(folder, ".write")
+        with open(probe, "w"):
+            pass
+        os.remove(probe)
+        return folder
+    except OSError:
+        return default  # فلاشة للقراءة فقط مثلاً
+
+
 def get_default_config_path() -> str:
     """المسار الافتراضي لملف config.json القابل للكتابة"""
     if os.environ.get("STORE_AI_DATA_DIR", "").strip() or getattr(sys, "frozen", False):

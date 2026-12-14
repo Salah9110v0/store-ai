@@ -9,6 +9,7 @@ from typing import Dict, Any, List, Optional
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.data_connector import UniversalDataConnector
+from backend.large_files import LARGE_FILE, CsvFile
 from backend.table_importer import ROLE_LABELS
 from backend.ai_engine import StoreAIEngine
 from backend.session_manager import ChatSessionManager
@@ -414,14 +415,14 @@ class StoreAPIBridge:
             # شهر غير مكتمل: نوضحه حتى لا يبدو نزولاً في المبيعات
             months[-1] = (f"{months[-1][0]} (حتى يوم {last_day.day})", months[-1][1])
         products = self.ai.metrics.breakdown("units", ("product",), top_n=6)
-        cats = self.ai.metrics.breakdown("revenue", ("category", "dept", "branch"))
+        by, cats = next(((d, c) for d in ("category", "dept", "branch") if (c := self.ai.metrics.breakdown("revenue", (d,)))), ("", []))
         if len(cats) > 7:
             cats = cats[:6] + [("أخرى", round(sum(v for _, v in cats[6:]), 2))]
         shorten = lambda n: n[:36] + "..." if len(n) > 38 else n  # noqa: E731
         return {
             "sales_trend": {"labels": [n for n, _ in months], "data": [v for _, v in months]},
             "top_products": {"labels": [shorten(n) for n, _ in products], "data": [int(v) if v.is_integer() else v for _, v in products]},
-            "categories": {"labels": [n for n, _ in cats], "data": [v for _, v in cats]},
+            "categories": {"labels": [n for n, _ in cats], "data": [v for _, v in cats], "by": by},
         }
 
     def get_charts_data(self) -> Dict[str, Any]:
@@ -723,6 +724,12 @@ class StoreAPIBridge:
                     "message": f"الاتصال بالملف النشط سليم (تم اكتشاف {len(tables)} جدول).",
                 }
 
+            if src_type == "csv" and file_path and os.path.exists(file_path) and os.path.getsize(file_path) > LARGE_FILE:
+                head = CsvFile(file_path)  # الفحص ما بيستاهل قراءة الملف كله
+                if len(head.head) < 2:
+                    return {"success": False, "error": "الملف فاضي أو ما فيه جدول بيانات."}
+                return {"success": True, "tables": [], "table_count": 1, "message": f"الملف سليم وحجمه {head.size / 1024 ** 3:.1f} غيغا. قراءته أول مرة ممكن تاخذ عدة دقائق."}
+
             probe = UniversalDataConnector.__new__(UniversalDataConnector)
             probe.reset_state(config={"source_type": src_type, "file_path": file_path, "cloud_config": clean_cloud})
             ok, msg = probe.connect()
@@ -789,6 +796,14 @@ class StoreAPIBridge:
                 "error": f"فشل الاتصال بمصدر البيانات: {str(e)}"
             }
 
+    def get_load_progress(self) -> Dict[str, Any]:
+        """وين وصلت قراءة الملف الكبير. بترجع فوراً حتى والقراءة شغالة"""
+        return self.dc.load_progress()
+
+    def cancel_loading(self) -> Dict[str, Any]:
+        self.dc.cancel_load()
+        return {"success": True}
+
     def get_data_state(self) -> Dict[str, Any]:
         """تسأل عنها الشاشة كل كم ثانية: إذا زاد رقم النسخة معناه في بيانات جديدة"""
         try:
@@ -797,7 +812,7 @@ class StoreAPIBridge:
             self.dc.sync_error = str(e)
         return self.dc.sync_state()
 
-    KIND_LABELS = {"sales": "مبيعات", "daily": "ملخص مبيعات يومي", "stock": "أصناف ومخزون", "items": "أصناف مأخوذة من المبيعات", "purchases": "مشتريات أو مصاريف", "other": "بيانات إضافية", "": "بيانات عامة"}
+    KIND_LABELS = {"sales": "مبيعات", "daily": "ملخص مبيعات يومي", "stock": "أصناف ومخزون", "items": "أصناف مأخوذة من المبيعات", "purchases": "مشتريات أو مصاريف", "activity": "مشاهدات وسلة", "other": "بيانات إضافية", "": "بيانات عامة"}
 
     def get_import_report(self) -> Dict[str, Any]:
         """كيف فهم البرنامج البيانات المربوطة: نوع كل جدول ومن وين انقرأ ومعنى كل عمود وما تم تنظيفه"""
@@ -970,6 +985,8 @@ class StoreAPIBridge:
                 "error": f"فشل تصدير الإكسل: {str(e)}"
             }
 
+    EXPORT_ROWS = 200_000  # ملف Excel أكبر من هيك بياخذ دقائق وبيعلّق عند فتحه
+
     def export_explorer_excel(self, table_name: str) -> Dict[str, Any]:
         """تصدير كامل صفوف الجدول المحدد من مستعرض الجداول إلى Excel دون حد الـ 100 صف"""
         try:
@@ -978,7 +995,9 @@ class StoreAPIBridge:
                 return {"success": False, "error": f"الجدول '{table_name}' غير موجود أو غير مصرح بتصديره."}
 
             q_tbl = self.dc._quote_identifier(table_name)
-            columns, rows, err = self.dc.execute_query(f"SELECT * FROM {q_tbl}")
+            total = next((t["rows"] for t in self.dc.imported_tables if t["name"] == table_name), 0)
+            many = total > self.EXPORT_ROWS
+            columns, rows, err = self.dc.execute_query(f"SELECT * FROM {q_tbl}" + (f" LIMIT {self.EXPORT_ROWS}" if many else ""))
             if err:
                 return {"success": False, "error": f"تعذر قراءة بيانات الجدول: {err}"}
 
@@ -1002,7 +1021,7 @@ class StoreAPIBridge:
                 "success": True,
                 "file_path": out_path,
                 "rows_exported": len(df),
-                "message": f"تم تصدير كامل الجدول ({len(df)} صف) إلى: {filename}"
+                "message": f"تم تصدير أول {len(df):,} صف من {total:,} إلى: {filename}" if many else f"تم تصدير كامل الجدول ({len(df)} صف) إلى: {filename}"
             }
         except Exception as e:
             return {"success": False, "error": f"فشل تصدير الجدول إلى Excel: {str(e)}"}

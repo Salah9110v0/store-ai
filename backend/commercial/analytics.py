@@ -58,6 +58,7 @@ class CommercialAnalytics:
                 "cols": cols,
                 "date_col": date_col,
                 "amt_col": amt_col,
+                "qty_col": cls._pick_col(cols, ("quantity", "الكمية", "qty", "كمية", "عدد_القطع")),
                 "branch_col": branch_col,
                 "branch_id_col": branch_id_col,
                 "pay_col": pay_col,
@@ -75,12 +76,12 @@ class CommercialAnalytics:
             "message": "لا تتوفر أعمدة تاريخ بيع ومبلغ كافية لحساب المقارنة الدورية.",
         }
         src = self._find_sales_source(dc)
-        if not src or not src["date_col"] or not src["amt_col"]:
+        if not src or not src["date_col"] or not (src["amt_col"] or src["qty_col"]):
             return empty
 
         q_tbl = dc._quote_identifier(src["table"])
         q_date = dc._quote_identifier(src["date_col"])
-        q_amt = dc._quote_identifier(src["amt_col"])
+        q_amt = dc._quote_identifier(src["amt_col"] or src["qty_col"])
         extra_branch = ""
         if src["branch_col"]:
             extra_branch = f", {dc._quote_identifier(src['branch_col'])} AS branch_val"
@@ -88,33 +89,43 @@ class CommercialAnalytics:
         inv_col = self._pick_col(src["cols"], ("invoice_number", "رقم_الفاتورة", "invoice_id", "order_id", "sale_id", "فاتورة"))
         if inv_col:
             extra_branch += f", {dc._quote_identifier(inv_col)} AS invoice_no"
-        sql = f"SELECT {q_date} AS dt, {q_amt} AS amt{extra_branch} FROM {q_tbl} WHERE {q_date} IS NOT NULL"
-        _, rows, err = dc.execute_query(sql)
-        if err or not rows:
-            return empty
+        if getattr(dc, "imported_tables", None):  # our own copy: its dates are ISO text, so the database adds up every day itself
+            distinct = f"COUNT(DISTINCT {dc._quote_identifier(inv_col)})" if inv_col else "COUNT(*)"
+            _, rows, err = dc.execute_query(f"SELECT MAX({q_date}) AS mx, MIN({q_date}) AS mn FROM {q_tbl}")
+            span = [pd.to_datetime(str(rows[0][k])[:10], errors="coerce") if not err and rows and rows[0][k] else pd.NaT for k in ("mx", "mn")]
+            if pd.isna(span[0]) or pd.isna(span[1]):
+                return empty
 
-        df = pd.DataFrame(rows)
-        df["dt"] = pd.to_datetime(df["dt"], errors="coerce")
-        df["amt"] = pd.to_numeric(df["amt"], errors="coerce").fillna(0.0)
-        df = df.dropna(subset=["dt"])
-        if df.empty:
-            return empty
+            def between(start, end) -> tuple:
+                _, found, failed = dc.execute_query(f"SELECT SUM({q_amt}) AS amt, {distinct} AS tx FROM {q_tbl} WHERE {q_date} >= '{start:%Y-%m-%d}' AND {q_date} < '{end + pd.Timedelta(days=1):%Y-%m-%d}'")
+                return (float(found[0]["amt"] or 0), int(found[0]["tx"] or 0)) if not failed and found else (0.0, 0)
+        else:
+            sql = f"SELECT {q_date} AS dt, {q_amt} AS amt{extra_branch} FROM {q_tbl} WHERE {q_date} IS NOT NULL"
+            _, rows, err = dc.execute_query(sql)
+            if err or not rows:
+                return empty
+            df = pd.DataFrame(rows)
+            df["dt"] = pd.to_datetime(df["dt"], errors="coerce")
+            df["amt"] = pd.to_numeric(df["amt"], errors="coerce").fillna(0.0)
+            df = df.dropna(subset=["dt"])
+            if df.empty:
+                return empty
+            df["day"] = df["dt"].dt.normalize()
+            span = [df["day"].max(), df["day"].min()]
 
-        df["day"] = df["dt"].dt.normalize()
-        max_day = df["day"].max()
-        min_day = df["day"].min()
+            def between(start, end) -> tuple:
+                part = df[(df["day"] >= start) & (df["day"] <= end)]
+                # فاتورة بعدة سطور هي حركة بيع واحدة
+                return float(part["amt"].sum()), int(part["invoice_no"].nunique() if inv_col else len(part))
+        max_day, min_day = span
         total_span = int((max_day - min_day).days) + 1
 
         def _window_stats(days: int) -> Dict[str, Any]:
             cur_start = max_day - pd.Timedelta(days=days - 1)
             prev_end = cur_start - pd.Timedelta(days=1)
             prev_start = prev_end - pd.Timedelta(days=days - 1)
-            cur_df = df[(df["day"] >= cur_start) & (df["day"] <= max_day)]
-            prev_df = df[(df["day"] >= prev_start) & (df["day"] <= prev_end)]
-            cur_rev = round(float(cur_df["amt"].sum()), 2)
-            prev_rev = round(float(prev_df["amt"].sum()), 2)
-            # فاتورة بعدة سطور هي حركة بيع واحدة
-            cur_tx, prev_tx = (int(d["invoice_no"].nunique() if inv_col else len(d)) for d in (cur_df, prev_df))
+            (cur_rev, cur_tx), (prev_rev, prev_tx) = between(cur_start, max_day), between(prev_start, prev_end)
+            cur_rev, prev_rev = round(cur_rev, 2), round(prev_rev, 2)
             delta_pct = round(((cur_rev - prev_rev) / prev_rev) * 100.0, 1) if prev_rev > 0 else None
             tx_delta_pct = round(((cur_tx - prev_tx) / prev_tx) * 100.0, 1) if prev_tx > 0 else None
             return {
@@ -137,6 +148,8 @@ class CommercialAnalytics:
             "has_comparison": total_span >= 2 and (weekly["previous"] > 0 or monthly["previous"] > 0 or weekly["current"] > 0),
             "reference_date": max_day.strftime("%Y-%m-%d"),
             "total_span_days": total_span,
+            "unit": "" if src["amt_col"] else "قطعة",  # sales that are known in pieces only
+            "has_invoices": bool(inv_col),  # otherwise the rows were counted, and a row is not an invoice
             "weekly": weekly,
             "monthly": monthly,
         }

@@ -5,15 +5,19 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
+
 import pandas as pd
 from typing import Dict, Any, List, Tuple, Optional
 import sqlalchemy
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import OperationalError
 from backend.database_mapper import database_fingerprint, is_secret, map_database
 from backend.table_importer import ImportedTable, import_file
-from backend.app_paths import get_app_root, get_cache_dir, get_default_config_path
+from backend.app_paths import get_app_root, get_cache_dir, get_default_config_path, get_large_cache_dir
+from backend.large_files import FORMAT, ImportCancelled, import_in_parts, reads_in_parts, sums_path
+from backend.summaries import Summaries
 
 CONFIG_FILE = get_default_config_path()
 DEFAULT_SQLITE_PATH = os.path.join(get_app_root(), "data", "pc_store.db")
@@ -65,6 +69,73 @@ def validate_read_only_sql(query: str) -> Tuple[str, str]:
     return clean_query, ""
 
 
+MAX_ROWS = 300_000  # من ملف كبير: قائمة أطول من هيك بتعبّي الذاكرة وما حدا بيقرأها
+
+
+def tune_for_size(engine, path: str, rows: int) -> None:
+    """عدّ القيم المختلفة بجدول كبير أسرع بكثير بالذاكرة. والجدول الضخم جداً يستعمل القرص الموجود عليه، وليس قرص النظام"""
+    folder = os.path.dirname(path).replace("'", "''")
+
+    @event.listens_for(engine, "connect")
+    def prepare(connection, _):
+        connection.execute("PRAGMA cache_size=-64000")
+        connection.execute("PRAGMA mmap_size=2000000000")
+        if os.path.exists(sums_path(path)):
+            connection.execute("ATTACH DATABASE ? AS sums", (sums_path(path),))
+        if rows <= 12_000_000:
+            connection.execute("PRAGMA temp_store=MEMORY")
+        else:
+            connection.execute(f"PRAGMA temp_store_directory='{folder}'")
+
+    engine.dispose()  # الاتصال اللي فحص الملف انفتح قبل هالإعدادات
+
+
+TOO_SLOW = "The query took too long and was stopped. Read one table only, without JOIN."
+
+
+@contextmanager
+def _time_limit(conn, seconds: float):
+    """يوقف استعلام SQLite الطويل. النموذج ممكن يكتب استعلاماً يربط كل سطر بكل سطر، وهذا ما بيخلص أبداً"""
+    if not seconds or conn.dialect.name != "sqlite":
+        yield
+        return
+    raw, end = conn.connection.driver_connection, time.time() + seconds
+    raw.set_progress_handler(lambda: time.time() > end, 100_000)
+    try:
+        yield
+    finally:
+        raw.set_progress_handler(None, 0)
+
+
+class AnswerMemo:
+    """أجوبة الاستعلامات البطيئة على نسخة ملف كبير. النسخة لا تتغير، فالجواب يبقى صحيحاً حتى بعد إغلاق البرنامج"""
+
+    def __init__(self, copy: str):
+        self.path = copy[:-3] + ".memo"
+        self._lock = threading.Lock()
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                self.known: Dict[str, Any] = json.load(f)
+        except (OSError, ValueError):
+            self.known = {}
+
+    def get(self, query: str) -> Optional[Tuple[List[str], List[Dict[str, Any]]]]:
+        found = self.known.get(query)
+        return (list(found[0]), [dict(zip(found[0], r)) for r in found[1]]) if found else None
+
+    def put(self, query: str, columns: List[str], rows: List[Dict[str, Any]]) -> None:
+        if len(rows) > 5000 or len(set(columns)) != len(columns) or len(self.known) >= 1000:
+            return
+        try:
+            with self._lock:
+                self.known[query] = [columns, [[r[c] for c in columns] for r in rows]]
+                with open(self.path + ".new", "w", encoding="utf-8") as f:
+                    json.dump(self.known, f, ensure_ascii=False)
+                os.replace(self.path + ".new", self.path)
+        except (OSError, TypeError, ValueError):
+            pass  # القرص مليان، أو قيمة ما بتنحفظ كنص: الجواب موجود على كل حال
+
+
 class UniversalDataConnector:
     """
     محرك الربط الشامل بمصادر البيانات المتعددة:
@@ -82,8 +153,13 @@ class UniversalDataConnector:
         self.reset_state(config_path or get_default_config_path())
         self.config = self.load_config()
 
-        # الاتصال الأولي بالمصدر المحفوظ
-        self.connect()
+        # الاتصال الأولي بالمصدر المحفوظ. الملف الكبير اللي ما إله نسخة جاهزة ينقرأ بالخلفية حتى تفتح النافذة فوراً
+        if self._needs_long_read():
+            self._read_in_background()
+        else:
+            self._open_saved = True
+            self.connect()
+            self._open_saved = False
 
     def reset_state(self, config_path: str = "", config: Optional[Dict[str, Any]] = None):
         """الحالة الفارغة قبل أي اتصال"""
@@ -106,6 +182,14 @@ class UniversalDataConnector:
         self._checked_at = 0.0
         self._lock = threading.RLock()
         self._worker: Optional[threading.Thread] = None
+        self._saved_stamp: Any = None  # بصمة الملف وقت ما انحفظت نسخته الجاهزة
+        self._saved_seconds = 0.0
+        self._memo: Optional[AnswerMemo] = None
+        self._summaries: Optional[Summaries] = None  # مجاميع جاهزة لجدول ضخم
+        self._read_at = 0.0  # آخر قراءة كاملة لملف كبير
+        self._open_saved = False  # عند فتح البرنامج: النسخة المحفوظة تكفي ولو تغيّر الملف، والتحديث يتم بالخلفية
+        self._progress: Dict[str, Any] = {}
+        self._cancelled = threading.Event()
 
     def close(self):
         """إغلاق كافة اتصالات قاعدة البيانات وتحرير أقفال الملفات بأمان"""
@@ -168,9 +252,11 @@ class UniversalDataConnector:
     def connect(self) -> Tuple[bool, str]:
         """إنشاء الاتصال بمصدر البيانات النشط مع الكشف التلقائي عن نوع الملف"""
         started = time.time()
+        if self.is_reading() and threading.current_thread() is not self._worker:
+            self._cancelled.set()  # المستخدم اختار مصدراً ثانياً، فلا داعي ينتظر الملف الكبير
         with self._lock:
             result = self._connect()
-            self._load_seconds = time.time() - started
+            self._load_seconds = max(time.time() - started, self._saved_seconds)
             return result
 
     def _connect(self) -> Tuple[bool, str]:
@@ -207,7 +293,7 @@ class UniversalDataConnector:
                 # إنشاء قاعدة بيانات SQLite مؤقتة نظيفة لتشغيل استعلامات SQL بسرعة فائقة
                 stamp = self._file_stamp(path)
                 self.load_tabular_file_into_sql(path, source_type)
-                self._stamp = stamp
+                self._stamp = self._saved_stamp or stamp
                 self._after_load(path)
                 return True, f"تم تحميل ملف الـ {source_type.upper()} وتحويله لقاعدة بيانات نشطة بنجاح."
 
@@ -261,6 +347,8 @@ class UniversalDataConnector:
                 self._open_database(engine)
                 return True, f"تم الاتصال بنجاح بخادم {source_type.upper()} على {host}."
 
+        except ImportCancelled:
+            return False, "وقفت قراءة الملف."
         except Exception as e:
             return False, f"فشل الاتصال بمصدر البيانات: {str(e)}"
 
@@ -354,31 +442,119 @@ class UniversalDataConnector:
         self.synced_at = self._checked_at = time.time()
         self.sync_error = ""
 
+    def _cache_name(self) -> str:
+        return "store_cache_" + hashlib.md5((self.source_key() or self.config_path or "probe").encode("utf-8")).hexdigest()[:12]
+
     def _publish(self, tables: List[ImportedTable]):
         """يكتب الجداول المرتبة بملف جديد ثم ينتقل إليه، فالأسئلة الجارية لا ترى نسخة ناقصة"""
-        key = hashlib.md5((self.source_key() or self.config_path or "probe").encode("utf-8")).hexdigest()[:12]
         folder = get_cache_dir()
         os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, f"store_cache_{key}_{time.time_ns()}.db")
+        path = os.path.join(folder, f"{self._cache_name()}_{time.time_ns()}.db")
         conn = sqlite3.connect(path)
         for t in tables:
             t.frame.to_sql(t.name, conn, if_exists="replace", index=False)
         conn.commit()
         conn.close()
+        self._switch_to(path, [
+            {"name": t.name, "kind": t.kind, "rows": t.row_count, "columns": t.columns, "notes": t.notes, "currency": t.currency} for t in tables
+        ])
+
+    def _switch_to(self, path: str, tables: List[Dict[str, Any]], large: bool = False):
         self._close_answers()
-        self.temp_sqlite_db = path
-        self.imported_tables = [
-            {"name": t.name, "kind": t.kind, "rows": len(t.frame), "columns": t.columns, "notes": t.notes, "currency": t.currency} for t in tables
-        ]
+        self._memo = self._summaries = None
+        self.temp_sqlite_db, self.imported_tables = path, tables
         self.sqlite_conn = sqlite3.connect(path, check_same_thread=False)
         self.sqlite_conn.row_factory = sqlite3.Row
         self.engine = self._sqlite_engine(path)
+        if large:
+            tune_for_size(self.engine, path, max((t["rows"] for t in tables), default=0))
+            self._memo = AnswerMemo(path)
+            if os.path.exists(sums_path(path)):
+                self._summaries = Summaries(sums_path(path), {t["name"]: [r[1] for r in self.sqlite_conn.execute(f"PRAGMA table_info([{t['name']}])")] for t in tables})
+        folder, mine = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0]
         for old in os.listdir(folder):
-            if old.startswith(f"store_cache_{key}") and old != os.path.basename(path):
+            if old.startswith(self._cache_name()) and os.path.splitext(old)[0] != mine:
                 try:
                     os.remove(os.path.join(folder, old))
                 except OSError:
                     pass  # لسا مفتوحة لسؤال شغال، وتنحذف بالمرة الجاي
+
+    # ---------------------------------------------------------------- الملفات الكبيرة
+    def _saved_copy(self, path: str) -> Optional[Dict[str, Any]]:
+        """النسخة الجاهزة من ملف كبير انقرأ قبل: نفس معاني الأعمدة، ونفس الملف (أو نسخة أقدم منه عند فتح البرنامج)"""
+        folder = get_large_cache_dir(path)
+        for name in sorted((n for n in os.listdir(folder) if n.startswith(self._cache_name()) and n.endswith(".json")), reverse=True):
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    saved = json.load(f)
+                saved["db"] = os.path.join(folder, name[:-5] + ".db")
+                fresh = saved["stamp"] == json.loads(json.dumps(self._file_stamp(path)))
+                if saved["format"] == FORMAT and saved["roles"] == self._column_roles() and (fresh or self._open_saved) and os.path.getsize(saved["db"]) == saved["size"] \
+                        and os.path.exists(sums_path(saved["db"])) == saved["sums"]:
+                    return saved
+            except (OSError, ValueError, KeyError):
+                continue
+        return None
+
+    def _needs_long_read(self) -> bool:
+        path = self.config.get("file_path", "")
+        self._open_saved = True
+        try:
+            return bool(path) and path.lower().endswith(".csv") and os.path.exists(path) and reads_in_parts(path) and os.path.getsize(path) > self.LONG_READ and not self._saved_copy(path)
+        except Exception:
+            return False
+        finally:
+            self._open_saved = False
+
+    LONG_READ = 200 * 1024 * 1024  # ملف بهالحجم بياخذ أكثر من كم ثانية
+
+    def _read_in_background(self):
+        self._worker = threading.Thread(target=self._reload, daemon=True)
+        self._progress = {"done": 0.0, "rows": 0, "started": time.time()}
+        self._worker.start()
+
+    def _load_in_parts(self, file_path: str):
+        saved, key, roles = self._saved_copy(file_path), self._cache_name(), self._column_roles()
+        if saved is None:
+            stamp, started = self._file_stamp(file_path), time.time()
+            path = os.path.join(get_large_cache_dir(file_path), f"{key}_{time.time_ns()}.db")
+            self._cancelled.clear()
+            self._progress = {"done": 0.0, "rows": 0, "started": started}
+
+            def progress(done: float, rows: int):
+                if self._cancelled.is_set():
+                    raise ImportCancelled()
+                self._progress = {"done": done, "rows": rows, "started": started}
+
+            try:
+                tables = import_in_parts(file_path, path, roles, progress)
+            except BaseException:
+                for left in (path, sums_path(path)):
+                    if os.path.exists(left):
+                        os.remove(left)
+                raise
+            finally:
+                self._progress = {}
+            saved = {"format": FORMAT, "stamp": stamp, "roles": roles, "size": os.path.getsize(path), "sums": os.path.exists(sums_path(path)), "seconds": time.time() - started, "db": path, "tables": [
+                {"name": t.name, "kind": t.kind, "rows": t.row_count, "columns": t.columns, "notes": t.notes, "currency": t.currency} for t in tables]}
+            with open(path[:-3] + ".json", "w", encoding="utf-8") as f:
+                json.dump({k: v for k, v in saved.items() if k != "db"}, f, ensure_ascii=False)
+            self._read_at = time.time()
+        self._saved_stamp = tuple(tuple(p) if p else None for p in saved["stamp"])
+        self._saved_seconds = saved["seconds"]
+        self._switch_to(saved["db"], saved["tables"], large=True)
+
+    def load_progress(self) -> Dict[str, Any]:
+        """وين وصلت قراءة الملف الكبير. لا ينتظر القراءة نفسها، فالشاشة تسأل عنه وهي شغالة"""
+        p = dict(self._progress)
+        if not p:
+            return {"active": False}
+        spent = time.time() - p["started"]
+        left = spent / p["done"] - spent if p["done"] > 0.02 else None
+        return {"active": True, "done": round(p["done"] * 100), "rows": p["rows"], "seconds_left": None if left is None else round(left)}
+
+    def cancel_load(self):
+        self._cancelled.set()
 
     def get_connection(self):
         """إرجاع اتصال مباشر متوافق مع pandas و sqlite"""
@@ -405,11 +581,16 @@ class UniversalDataConnector:
         ext = os.path.splitext(file_path)[1].lower()
         is_csv = (ext == ".csv") or (file_type == "csv" and ext not in [".xlsx", ".xls"])
         # القراءة قبل إغلاق الاتصال الحالي: إذا الملف معطوب أو مفتوح ببرنامج ثاني تبقى البيانات السابقة شغالة
-        tables = import_file(file_path, is_csv, self._column_roles())
+        self._saved_stamp, self._saved_seconds = None, 0.0
+        in_parts = is_csv and reads_in_parts(file_path)
+        tables = [] if in_parts else import_file(file_path, is_csv, self._column_roles())
+        if in_parts:
+            self._load_in_parts(file_path)
         if self.source_engine is not None and self.source_engine is not self.engine:
             self.source_engine.dispose()
         self.source_engine, self.sources, self._used_tables = None, {}, []
-        self._publish(tables)
+        if not in_parts:
+            self._publish(tables)
 
     def analysis_tables(self) -> List[str]:
         """الجداول التي تُحسب منها المبيعات والمخزون: المعروفة بعد الترتيب، أو كل الجداول"""
@@ -455,6 +636,8 @@ class UniversalDataConnector:
                 self._stamp = stamp
                 self._after_load(self.config.get("file_path", "") if not is_server else "")
                 return True
+            if self._saved_stamp and time.time() - self._read_at < self._load_seconds * 10:
+                return False  # ملف كبير بيتغيّر كل شوي: ما بنضل نقرأه طول الوقت
             if self._load_seconds > self.QUICK_SYNC_SECONDS:
                 self._worker = threading.Thread(target=self._reload, daemon=True)
                 self._worker.start()
@@ -463,7 +646,10 @@ class UniversalDataConnector:
 
     def reload(self) -> bool:
         """قراءة كاملة من جديد بطلب من المستخدم"""
-        return self._reload()
+        return False if self.is_reading() else self._reload()
+
+    def is_reading(self) -> bool:
+        return bool(self._worker and self._worker.is_alive() and self._progress)
 
     def _source_stamp(self) -> Any:
         """بصمة البيانات الحالية. None إذا المصدر غير متاح الآن (الملف ينحفظ، أو الشبكة مقطوعة)"""
@@ -551,6 +737,7 @@ class UniversalDataConnector:
             return []
         self.check_and_sync_live_changes()
         tables_info = []
+        counted = {t["name"]: t["rows"] for t in self.imported_tables} if self._memo else {}  # نسخة الملف الكبير لا تتغير، وعدّ سطورها بطيء
         try:
             inspector = inspect(self.engine)
             for t in inspector.get_table_names():
@@ -560,8 +747,10 @@ class UniversalDataConnector:
                 with self.engine.connect() as conn:
                     q_t = self._quote_identifier(t)
                     dialect = getattr(self.engine.dialect, "name", "sqlite")
-                    cnt_res = conn.execute(text(f"SELECT COUNT(*) FROM {q_t}")).fetchone()
-                    row_count = cnt_res[0] if cnt_res else 0
+                    row_count = counted.get(t)
+                    if row_count is None:
+                        cnt_res = conn.execute(text(f"SELECT COUNT(*) FROM {q_t}")).fetchone()
+                        row_count = cnt_res[0] if cnt_res else 0
                     try:
                         s_sql = f"SELECT TOP 3 * FROM {q_t}" if dialect == "mssql" else f"SELECT * FROM {q_t} LIMIT 3"
                         res = conn.execute(text(s_sql))
@@ -579,7 +768,9 @@ class UniversalDataConnector:
             print("Discover tables note:", e)
         return tables_info
 
-    def execute_query(self, query: str) -> Tuple[List[str], List[Dict[str, Any]], str]:
+    SLOWEST_ANSWER = 90  # ثانية، لأي استعلام على ملف كبير
+
+    def execute_query(self, query: str, seconds: float = 0) -> Tuple[List[str], List[Dict[str, Any]], str]:
         """
         تنفيذ استعلام SQL مباشر على مصدر البيانات النشط مع فحص الأمان
         والتأكد من قراءة أحدث البيانات الحية 100%
@@ -603,18 +794,34 @@ class UniversalDataConnector:
                 elif re.match(r'^SELECT\b', base, re.IGNORECASE):
                     clean_query = re.sub(r'^SELECT\b', f'SELECT TOP {limit_num}', base, count=1, flags=re.IGNORECASE)
 
+        memo = self._memo
+        if memo and (known := memo.get(clean_query)):
+            return known[0], known[1], ""
+        started, seconds = time.time(), seconds or (self.SLOWEST_ANSWER if memo else 0)
+        ready = self._summaries.rewrite(clean_query) if self._summaries else None
+        if ready:
+            try:
+                with self.engine.connect() as conn:
+                    res = conn.execute(text(re.sub(r"(?<!:):(?=\w)", r"\\:", ready)))
+                    return list(res.keys()), [dict(r._mapping) for r in res.fetchmany(MAX_ROWS)], ""
+            except Exception as e:
+                print(f"[StoreAI] summaries note: {e}")
         for attempt in range(2):
             engine = self.engine
             try:
-                with engine.connect() as conn:
+                with engine.connect() as conn, _time_limit(conn, seconds):
                     res = conn.execute(text(re.sub(r"(?<!:):(?=\w)", r"\\:", clean_query)))
                     columns = list(res.keys())
-                    rows = [dict(row._mapping) for row in res.fetchall()]
+                    rows = [dict(row._mapping) for row in (res.fetchmany(MAX_ROWS) if memo else res.fetchall())]
                     for name in filter(is_secret, columns):  # كلمات السر لا تظهر بأي شاشة
                         for row in rows:
                             row[name] = "••••"
+                    if memo and memo is self._memo and time.time() - started > 0.4:
+                        memo.put(clean_query, columns, rows)
                     return columns, rows, ""
             except Exception as e:
+                if "interrupted" in str(e):
+                    return [], [], TOO_SLOW
                 if attempt or engine is self.engine:  # إذا تبدّلت النسخة أثناء السؤال نعيده على الجديدة
                     return [], [], f"خطأ في تنفيذ استعلام SQL: {str(e)}"
         return [], [], "لا يوجد اتصال نشط بقاعدة البيانات حالياً."

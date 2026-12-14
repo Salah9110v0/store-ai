@@ -116,7 +116,8 @@ class ReportFormatter:
     """Formats query rows into metrics, bilingual tables, a factual summary, and UI display modes."""
 
     def __init__(self, currency_fn: Optional[Callable[[], str]] = None, examples_fn: Optional[Callable[[], List[str]]] = None,
-                 is_shop_fn: Optional[Callable[[], bool]] = None):
+                 is_shop_fn: Optional[Callable[[], bool]] = None, missing_fn: Optional[Callable[[str], str]] = None):
+        self._missing_fn = missing_fn or (lambda question: "")  # why the data cannot answer a question
         self._examples_fn = examples_fn or (lambda: [])
         self._is_shop_fn = is_shop_fn or (lambda: True)
         self._currency_fn = currency_fn or (lambda: "")
@@ -175,7 +176,15 @@ class ReportFormatter:
             by_scenario, default = {}, self._examples_fn()
         asked = normalize_arabic(prompt).strip("؟? ")
         picked = [q for q in by_scenario.get(scenario, default) + default if normalize_arabic(q).strip("؟? ") != asked]
-        return list(dict.fromkeys(picked))[:3]
+        return self._possible(picked, asked)
+
+    def _possible(self, questions: List[str], asked: str = "") -> List[str]:
+        """Three questions at most that this data can answer: no branches for a shop that has one, no stock where only sales are known."""
+        if not self._is_shop_fn():
+            return list(dict.fromkeys(questions))[:3]
+        kept = [q for q in dict.fromkeys(questions) if not self._missing_fn(q)]
+        more = [] if len(kept) > 2 else [q for q in self._examples_fn() if normalize_arabic(q).strip("؟? ") != asked]
+        return list(dict.fromkeys(kept + more))[:3]
 
     def generate_ai_deep_analysis(
         self,
@@ -572,7 +581,7 @@ class ReportFormatter:
             title=advice.get("title") or "نصائح مبنية على أرقام المحل", prompt=user_prompt, scenario="advisory", format_type="advisory",
             answered_by="advice", sql_query=advice["sql"], deep_analysis=advice["summary"],
             advisory_info={"summary": advice["summary"], "actions": advice["actions"]}, row_count=len(advice["actions"]),
-            suggested_questions=["ليش نزلت المبيعات؟", "كشف النواقص", "شو الأصناف اللي ما انباعت آخر 30 يوم؟"],
+            suggested_questions=self._possible(["ليش نزلت المبيعات؟", "كشف النواقص", "شو الأصناف اللي ما انباعت آخر 30 يوم؟"]),
         )
 
     def format_analyst_report(self, user_prompt: str, facts: List[Tuple[str, str]], sql: str, exact: bool = True, cards: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:

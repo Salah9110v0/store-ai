@@ -25,7 +25,7 @@ SHORT_NAMES = {**{k: v for k, v in _SHORT_WORDS.items() if k not in ("sal", "min
                "pat": "patient", "doc": "doctor", "stat": "status", "sts": "status", "dur": "duration", "yr": "year", "mth": "month", "acc": "account", "acct": "account",
                "veh": "vehicle", "loc": "location", "lvl": "level", "pct": "percent", "perc": "percent", "wt": "weight", "dob": "birth", "cntr": "country", "cty": "city"}
 YES, NO = set("yes true y 1 نعم اه صح t".split()), set("no false n 0 لا كلا f".split())
-MAX_VALUES = 3000  # distinct values kept per column
+MAX_VALUES = 10_000  # distinct values kept per column
 MAX_LIST = 200
 NAME_WORDS = set("اسم name title عنوان".split())
 ID_WORDS = set("رقم كود رمز معرف id no number code num key ref مسلسل تسلسل سيريال serial".split())
@@ -74,7 +74,7 @@ FILLER = STOPWORDS | set(
     اخذ اخذت اخذوا ياخذ قدم قدمت قدموا استلم سافر اشترك التحق انضم took take taken
     حدود هناك يوجد طلع كانوا يكون تكون بكون بتكون بيكون الذين اللاتي واحده وحده شخص اشخاص حدا تبع تبعت تاع حق منهم بلغ بلغت هلا
     اذا لما وقت شركتنا مؤسسه the a an is are was were do does did have has had we our us i my me in on at of for to from with and or
-    there please can you tell give all any that this those these been be it its they them their about how""".split())
+    get got gets there please can you tell give all any that this those these been be it its they them their about how""".split())
 
 _NUMBER_NAMES = {**{k: v for k, v in NUMBER_WORDS.items() if v > 2}, **ROUND_NUMBERS}
 _NUM = r"(\d+(?:\.\d+)?|" + "|".join(sorted(_NUMBER_NAMES, key=len, reverse=True)) + r")"
@@ -90,6 +90,11 @@ _LIMITS = [
     ("<=", rf"{_NUM} (?:واقل|ونازل|وتحت|فما دون|او اقل|or less)"),
     ("=", rf"(?:يساوي|تساوي|بيساوي|equals?) {_NUM}"),
 ]
+
+
+_VISITS = [(r"\b(?:page |product )?(?:views?|viewed|seen)\b", "المشاهدات"), (r"\b(?:add(?:ed|itions)? to (?:the )?(?:cart|basket)|cart additions|carts?)\b", "الإضافات للسلة"),
+           (r"انضاف\w*( \w+)? (?:لل|عال|بال)سلة", r"الإضافات للسلة \1"), (r"\b(?:انشاف\w*|ينشاف|بينشاف)\b", "مشاهدات"), (r"\bclicks?\b", "النقرات"),
+           (r"\b(?:products?|items?)\b", "صنف"), (r"\bbrands?\b", "ماركة"), (r"\bcategor(?:y|ies)\b", "تصنيف"), (r"\bdepartments?\b", "قسم")]
 
 
 class _Column:
@@ -212,7 +217,7 @@ class TableQueryEngine:
     def tables(self) -> List[_Table]:
         words = self._dictionary() or {}
         key = (id(self.db.engine), self.db.data_version, id(words))
-        if key != self._key or time.time() - self._loaded_at > 300:
+        if key != self._key or (not self.db.imported_tables and time.time() - self._loaded_at > 300):
             self._key, self._loaded_at = key, time.time()
             self.dialect, self.q = get_sql_dialect(self.db), self.db._quote_identifier
             self._tables = self._learn(words)
@@ -332,6 +337,10 @@ class TableQueryEngine:
     # -------------------------------------------------------------- reading the question
     def answer(self, prompt: str, last: Optional[Dict[str, Any]] = None, currency: str = "") -> Optional[Dict[str, Any]]:
         """Return sql/columns/rows/summary for the question, or None when a part of it is not understood."""
+        if any(t["kind"] == "activity" for t in self.db.imported_tables):
+            for english, arabic in _VISITS:
+                prompt = re.sub(english, arabic, prompt, flags=re.IGNORECASE)
+            prompt = re.sub(r"(?:ال)?(?:معدل|نسبة|نسبه) (?:ال)?تحويل|conversion(?: rate)?", "نسبة الشراء من المشاهدات", prompt, flags=re.IGNORECASE)
         prompt = re.sub(r"^\W*(?:(?:what is|what's|show)\s+)?(?:the\s+)?(?:total\s+)?number of\b", "count", prompt, flags=re.IGNORECASE)
         try:
             found = [s for t in self.tables() if (s := self._parse(t, prompt))]
@@ -618,6 +627,12 @@ class TableQueryEngine:
             q.role[unit - 1] = ("column", amount)
             q.did.discard("count")
             q.did.add("sum")
+        if q.rank:  # "top 3 products by views": what to order by, not a group
+            for i, c in q.kinds("column"):
+                if c.kind == "number" and i and q.role[i - 1] == ("do", "group"):
+                    q.role[i - 1] = ("filler", None)
+            if not any(r == ("do", "group") for r in q.role):
+                q.did.discard("group")
         if "count" not in q.did and has_money and any(is_any(q.words[i], MONEY) for i, _ in q.kinds("row")):
             q.did.add("pay")  # "المصاريف حسب الشهر" asks for the money, "عدد المصاريف" for the rows
         return True
@@ -663,6 +678,7 @@ class TableQueryEngine:
         grouped = {g.name for g in groups if isinstance(g, _Column)}
         measures = [c for c in columns if c.kind == "number" and c.name not in limited | grouped]
         others = [c for c in columns if c.kind != "number" and c.name not in grouped]
+        over = measures.pop() if len(measures) == 2 and "share" in q.did and not q.rank else None  # "نسبة الشراء من المشاهدات"
         if len(measures) > 1 or (q.periods and not q.date):
             return None
         measure = measures[0] if measures else None
@@ -683,6 +699,8 @@ class TableQueryEngine:
             "measure": measure.name if measure else "", "agg": agg or default, "distinct": "", "order": "", "down": True, "top_n": top_n,
             "kind": "number", "show": [c.name for c in others], "metric": "table", "per": per,
         }
+        if over is not None:
+            return {**spec, "agg": "SUM", "over": over.name, "top_n": 15 if groups else 0, "score": q.score + 1}
         several = next((k for k, v in q.filters.items() if len(v) > 1 and k[0] not in "!?"), "")
 
         if q.adjective:
@@ -910,12 +928,18 @@ class TableQueryEngine:
             value, kind, label = f"COUNT(DISTINCT {self.q(spec['distinct'])})", "count", f"{col[spec['distinct']].label}: العدد بدون تكرار"
         else:
             value, kind, label, extra = "COUNT(*)", "count", rows_label, ""
+        if spec.get("over"):
+            part, whole = f"SUM({self.q(spec['measure'])})", f"SUM({self.q(spec['over'])})"
+            value, kind, label = f"ROUND(100.0 * {part} / NULLIF({whole}, 0), 2)", "count", f"نسبة {col[spec['measure']].label} من {col[spec['over']].label} %"
+            extra = f", {part} AS part, {whole} AS whole"
         if spec.get("per"):
             unit = spec["per"]
             whole = f"SUM({self.q(spec['measure'])})" if spec["measure"] else "COUNT(*)"
             value = f"1.0 * {whole} / NULLIF(COUNT(DISTINCT {self._date_start(self.q(spec['date']), unit)}), 0)"
             label = f"متوسط {col[spec['measure']].label if spec['measure'] else table.title} {'باليوم' if unit == 10 else 'بالشهر' if unit == 7 else 'بالسنة'}"
         columns = [("value", label, kind)] + ([("n", rows_label, "count")] if extra else [])
+        if spec.get("over"):
+            columns[1:] = [("part", col[spec["measure"]].label, "count"), ("whole", col[spec["over"]].label, "count")]
         if len(spec["periods"]) == 2:
             sql = " UNION ALL ".join(
                 f"SELECT {i} AS ord, {self._literal(p['label'])} AS g0, {value} AS value{extra} FROM {base} WHERE {self._where(spec, p)}"
@@ -926,10 +950,14 @@ class TableQueryEngine:
                   for g in spec["groups"]]
         if any(isinstance(g, int) for g in spec["groups"]):
             where += f" AND {self.q(spec['date'])} IS NOT NULL"
+        if spec["top_n"]:  # rows that have no brand are not the best brand
+            where += "".join(f" AND {expr} IS NOT NULL" for (expr, _), g in zip(groups, spec["groups"]) if not isinstance(g, int))
         picked = "".join(f"{expr} AS g{i}, " for i, (expr, _) in enumerate(groups))
         sql = f"SELECT {picked}{value} AS value{extra} FROM {base} WHERE {where}"
         if groups:
             order = f"{value} {'DESC' if spec['down'] else 'ASC'}" if spec["order"] else groups[0][0]
+            if spec.get("over") and not any(isinstance(g, int) for g in spec["groups"]):
+                order = f"{whole} DESC"  # a name seen once and bought once is not the best one
             sql = format_limit_query(f"{sql} GROUP BY {', '.join(expr for expr, _ in groups)} ORDER BY {order}", spec["top_n"] or 200, self.dialect)
         return sql, [(f"g{i}", label, "text") for i, (_, label) in enumerate(groups)] + columns, "value"
 
@@ -978,7 +1006,8 @@ class TableQueryEngine:
             return f"{' و'.join(str(r[name]) for r in rows[:5])} متساويين: {label} {show(rows[0])} لكل واحد{where}."
         if spec["kind"] == "rows" or spec["top_n"] == 1 or len(rows) == 1:
             return f"{rows[0][name]}: {label} {show(rows[0])}{where}."
-        ranked = sorted((r for r in rows if r[main] is not None), key=lambda r: float(r[main]))
+        named = [r for r in rows if r[main] is not None and r[name] is not None]  # rows without a category are in the table, not the best one
+        ranked = sorted(named or [{**r, name: "غير محدد"} for r in rows if r[main] is not None], key=lambda r: float(r[main]))
         return f"{label}{where}: الأعلى {ranked[-1][name]} ({show(ranked[-1])})، والأقل {ranked[0][name]} ({show(ranked[0])})."
 
     # -------------------------------------------------------------- for the first screen
@@ -1100,7 +1129,7 @@ def _sounds_like(arabic: str, latin: str) -> float:
     best = 0.0
     for f in [arabic] + [arabic[len(p):] for p in PREFIXES if arabic.startswith(p) and len(arabic) - len(p) >= 3]:
         a = re.sub(r"(.)\1+", r"\1", re.sub("[اويءئؤعىآأإ]", "", f)).translate(_NEAR)
-        if meanings(f):
+        if meanings(f) or f in FILLER:
             continue  # a word of the language, not a name written as it sounds
         a, c = (x[:-1] if x.endswith("ه") and len(x) > 2 else x for x in (a, b))  # ساره، Sarah
         if len(a) >= 2 and a == c and opening == ("ا" if f[0] in "اعأإآ" else f[0] if f[0] in "يو" else ""):

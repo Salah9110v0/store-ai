@@ -105,6 +105,7 @@ class SQLBuilder:
 
         s = re.sub(r"'(?:''|[^'])*'", _stash_literal, s)
         s = re.sub(r":([^\s\),]+)", r"[\1]", s)
+        s = either_or(s, literals)
         s = re.sub(r"\b(SUM|AVG|COUNT|MAX|MIN|ROUND)\s*\(\s*([^\(\)]+?)\s+(AS\b|FROM\b)", r"\1(\2) \3", s, flags=re.IGNORECASE)
         # Quote multi-word Arabic aliases only; Latin words here are SQL keywords or table.column names
         ar_name = r"([\u0600-\u06FF][\w]*(?:\s+[\u0600-\u06FF][\w]*)+)"
@@ -530,6 +531,28 @@ Fix the query for {dialect_label} using exact table/column names and EXACT Disti
             f"JOIN branches b ON i.branch_id = b.branch_id WHERE 1=1 {where_branch} GROUP BY p.product_id, p.product_name, c.category_name, p.selling_price ORDER BY total_stock DESC LIMIT 500",
             "full_inventory",
         )
+
+
+_CONDITION = r"((?:\w+\s*\.\s*)?(?:\[[^\]]+\]|\"[^\"]+\"|[^\W\d]\w*))\s*(?:=|LIKE\b)\s*(?:__SQL_LIT_(\d+)__|(\d+(?:\.\d+)?))(?![\w.])"
+
+
+def either_or(sql: str, literals: List[str]) -> str:
+    """"a = 'x' OR a LIKE '%x%' AND branch = '44'" means all of the first part in every branch to a database.
+    Conditions that name the same column or the same value belong together, so they get their parentheses."""
+    if not (re.search(r"\bOR\b", sql, re.IGNORECASE) and re.search(r"\bAND\b", sql, re.IGNORECASE)):
+        return sql
+    said = lambda m: (re.sub(r"\s", "", m[1]).lower(), literals[int(m[2])].strip("'%").lower() if m[2] else m[3])  # noqa: E731
+    out, at = [], 0
+    while first := re.compile(_CONDITION, re.IGNORECASE).search(sql, at):
+        (column, value), end = said(first), first.end()
+        while more := re.compile(rf"\s+OR\s+{_CONDITION}", re.IGNORECASE).match(sql, end):
+            if said(more)[0] != column and said(more)[1] != value:
+                break
+            end = more.end()
+        chain = sql[first.start():end]
+        out += [sql[at:first.start()], f"({chain})" if end > first.end() else chain]
+        at = end
+    return "".join([*out, sql[at:]])
 
 
 def shape_problem(sql: str, words: str) -> str:

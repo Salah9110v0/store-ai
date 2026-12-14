@@ -10,6 +10,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from itertools import combinations
+from string import ascii_letters
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -73,7 +74,7 @@ _ROLE_PATTERNS: List[Tuple[str, str]] = [
     ("unit_price", r"سعر(?: (?:وحده|بيع|مفرد|افرادي|قطعه|صنف|ماده|حبه|مستهلك|مفرق|واحد))?|افرادي|(?:unit |selling |sell |sale |sales |retail |item |list )?price|price unit|retail|rate"),
     ("total", r"(?:price )?(?:sub ?)?total|amount total|(?:اجمالي|مجموع|قيمه|مبلغ|حاصل)(?: (?:اجمالي|كلي|مبلغ|سعر|سطر|فاتوره|مبيعات|بيع|مبيع|قيمه|طلب))?|(?:line |sub ?|sales |total |invoice |order )?(?:total|amount|value)(?: (?:price|amount|sales|value))?|sales|revenue|extended price|مبيعات"),
     ("stock", r"(?:units?|quantity|qty) (?:in stock|on hand)|رصيد(?: (?:حالي|مخزون|متوفر|كميه))?|مخزون(?: حالي)?|كميه (?:متوفره|حاليه|متاحه|مخزون|متبقيه|موجوده)|متوفر|متبقي|(?:in |current |available )?stock(?: qty| quantity| level)?|on hand(?: qty)?|(?:qty|quantity) available|available(?: qty)?|(?:qty |quantity |stock |current )?balance"),
-    ("qty", r"(?:order|sale|sales|sold|invoice|item) (?:qty|quantity)|كميه(?: (?:مباعه|بيع|مبيعه|مبيعات))?|عدد(?: (?:قطع|وحدات|حبات|اصناف مباعه))?|مباع|(?:sold |sales )?(?:qty|quantity)(?: sold)?|units?(?: sold)?|pcs|pieces"),
+    ("qty", r"(?:order|sale|sales|sold|invoice|item) (?:qty|quantity)|كميه(?: (?:مباعه|بيع|مبيعه|مبيعات))?|عدد(?: (?:قطع|وحدات|حبات|اصناف مباعه))?|مباع|(?:sold |sales )?(?:qty|quantity)(?: sold)?|units?(?: sold)?|(?:unit|units) sales?|sales? units?|pcs|pieces"),
     ("product", r"(?:اسم |وصف |بيان )?(?:صنف|ماده|منتج|سلعه|قطعه|موديل|بضاعه)|بيان|وصف|(?:item|product|article|goods|model)(?: (?:name|description|desc|title))?|description"),
     ("name", r"اسم|name|title"),
 ]
@@ -93,6 +94,8 @@ _SHORT_WORDS = {
 _FULL_WORDS = set("""invoice customer client item product article group category quantity price amount name number sales sale discount description store warehouse branch employee
 user stock balance date total type payment supplier vendor purchase return barcode details detail header transaction code order receipt unit cost id guid brand cashier on hand
 net line sub hand min level reorder time bill tax city phone value department address""".split())
+_SHOP_NUMBER = re.compile(r"^(?:(?:branch|store|shop|warehouse|outlet)(?: (?:number|id|code|key))|(?:رقم|كود|رمز) (?:فرع|محل|معرض|متجر))$")
+_NAME_ROLES = {"product", "category", "dept", "brand", "branch", "employee"}  # "44" is the name of a shop here, not an amount
 _IDENTIFIER_ROLES = {"invoice", "code", "phone"}
 _NUMBER_ROLES = {"qty", "unit_price", "total", "net", "discount", "cost", "profit", "stock", "min_level", "tax", "invoice_count"}
 _PURCHASE_RE = re.compile(r"مشتريات|شراء|purchas|توريد|مصروف|مصاريف|expens")
@@ -109,7 +112,7 @@ _CURRENCY_NAMES = [
 _PLAIN_NUMBER = re.compile(r"^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$|^[+-]?\.\d+$")
 _COMMA_DECIMAL = re.compile(r"^[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+),\d+$")
 _DATE_TEXT = re.compile(
-    r"^(\d{1,4})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{1,4})(?:[T\s،,]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(am|pm|ص|م|صباحا|مساء)?)?$",
+    r"^(\d{1,4})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{1,4})(?:[T\s،,]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(am|pm|ص|م|صباحا|مساء)?(?:\s*(?:z|utc|gmt|[+-]\d{2}:?\d{2}))?)?$",
     re.IGNORECASE)
 _TIME_TEXT = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?\s*(am|pm|ص|م|صباحا|مساء)?$", re.IGNORECASE)
 
@@ -122,6 +125,11 @@ class ImportedTable:
     columns: List[Dict[str, str]] = field(default_factory=list)  # original header, role and final name of every column
     notes: List[str] = field(default_factory=list)
     currency: str = ""  # the currency written inside the numbers or the headers
+    rows: int = -1  # of a table that was written to disk in parts, so the frame does not hold it
+
+    @property
+    def row_count(self) -> int:
+        return len(self.frame) if self.rows < 0 else self.rows
 
 
 # ------------------------------------------------------------------ headers
@@ -198,6 +206,10 @@ def find_header_row(raw: pd.DataFrame) -> Optional[int]:
 
 
 # ------------------------------------------------------------------- values
+def _only_text(series: pd.Series) -> bool:
+    return series.dtype == object and pd.api.types.infer_dtype(series, skipna=True) in ("string", "empty")
+
+
 def _clean_text(value: Any) -> Any:
     if isinstance(value, str):
         text = re.sub(r"[‎‏‪-‮﻿]", "", value).replace("\xa0", " ").strip()
@@ -217,25 +229,38 @@ def _as_number(text: str, comma_decimal: bool) -> Optional[float]:
     return -number if negative else number
 
 
-def _parse_numbers(series: pd.Series, role: str) -> Optional[pd.Series]:
-    """Numbers written as text. None when the column is not numeric."""
+def _plain_numbers(filled: pd.Series) -> Optional[pd.Series]:
+    """A long column of ordinary numbers, read at once. None when any of them needs a closer look."""
+    if len(filled) < 5000 or not all(isinstance(v, str) and _PLAIN_NUMBER.match(v) for v in filled.iloc[:200]):
+        return None
+    written = "".join(filled)
+    if any(c in written for c in ascii_letters + "_"):  # "1e5" and "nan" would pass for numbers
+        return None
+    numbers = pd.to_numeric(filled, errors="coerce")
+    return None if numbers.isna().any() or numbers.abs().max() > 1e15 else numbers
+
+
+def _parse_numbers(series: pd.Series, role: str, sure: bool = False) -> Optional[pd.Series]:
+    """Numbers written as text. None when the column is not numeric, unless it is already sure that it is."""
     if series.dtype.kind in "iuf":
         return None
     filled = series.dropna()
+    if (sure or role in _NUMBER_ROLES) and (plain := _plain_numbers(filled)) is not None:
+        return plain if len(plain) == len(series) else plain.reindex(series.index)
     if len(filled) > 5000 and all(isinstance(v, str) for v in filled.iloc[:200]) and role not in _NUMBER_ROLES and any(
             _as_number(v, False) is None for v in filled.iloc[:200]):
         return None  # a long column of words needs no full check
     texts = filled[filled.map(lambda v: isinstance(v, str))]
     if texts.empty:
         return None
-    if role in _IDENTIFIER_ROLES or (role not in _NUMBER_ROLES and texts.map(
+    if not sure and role in _IDENTIFIER_ROLES or (not sure and role not in _NUMBER_ROLES and texts.map(
             lambda t: len(re.sub(r"\D", "", t)) > 9 or bool(re.match(r"^0\d", t.translate(ARABIC_DIGITS)))).any()):
         return None  # 0791234567 and 000123 are names, not quantities
     bare = texts.map(lambda t: _CURRENCY.sub("", t.translate(ARABIC_DIGITS)).strip())
     comma_decimal = bool(bare.str.match(r"^[+-]?\d+(?:\.\d{3})*,\d{1,2}$").any()) and not bare.str.match(r"^.*,\d{3}(?:\.|$)").any()
     unique = {t: _as_number(t, comma_decimal) for t in texts.unique()}
     good = texts.map(lambda t: unique[t] is not None).sum()
-    if good < len(texts) * (0.7 if role in _NUMBER_ROLES else 1.0):
+    if not sure and good < len(texts) * (0.7 if role in _NUMBER_ROLES else 1.0):
         return None
     out = series.map(lambda v: unique.get(v) if isinstance(v, str) else v)
     numbers = pd.to_numeric(out, errors="coerce")
@@ -259,17 +284,25 @@ def _day_first(parts: List[Tuple[str, ...]]) -> Tuple[bool, bool]:
     return True, not short
 
 
-def _parse_dates(series: pd.Series, named_date: bool) -> Tuple[Optional[pd.Series], bool]:
-    """(ISO dates or None, whether day and month could be told apart)."""
+def _parse_dates(series: pd.Series, named_date: bool, fixed: Optional[Dict[str, bool]] = None) -> Tuple[Optional[pd.Series], bool]:
+    """(ISO dates or None, whether day and month could be told apart).
+
+    A file that is read in parts must read every part alike: `fixed` keeps how the first one was written.
+    """
     filled = series.dropna()
     if filled.empty or (series.dtype.kind in "iuf" and not named_date):
         return None, True
+    if len(filled) > 5000 and all(isinstance(v, str) and re.match(r"^\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d|$)", v) for v in filled.iloc[:200]):
+        # year first, as computers write it: nothing to guess, so the whole column is read at once
+        stamps = pd.to_datetime(filled.str.slice(0, 19).str.replace("T", " "), format="ISO8601", errors="coerce")
+        if stamps.notna().all():
+            return _format_dates(series, stamps, fixed), True
     if len(filled) > 5000 and all(isinstance(v, str) for v in filled.iloc[:200]):  # large tables: read every distinct text once
         codes, unique = pd.factorize(filled)
         if len(unique) < len(filled) * 0.9 or not named_date:
             if not named_date and not any(_DATE_TEXT.match(str(v).translate(ARABIC_DIGITS)) for v in unique[:200]):
                 return None, True
-            parsed, certain = _parse_dates(pd.Series(unique, dtype=object), named_date)
+            parsed, certain = _parse_dates(pd.Series(unique, dtype=object), named_date, fixed)
             if parsed is None:
                 return None, certain
             return pd.Series(parsed.values[codes], index=filled.index, dtype=object).reindex(series.index).where(lambda s: s.notna(), None), certain
@@ -281,10 +314,12 @@ def _parse_dates(series: pd.Series, named_date: bool) -> Tuple[Optional[pd.Serie
         serial = pd.to_numeric(filled, errors="coerce")  # Excel day numbers (46023 is 2026-01-01)
         if serial.notna().all() and serial.between(36526, 73050).all():
             stamps = pd.to_datetime(serial, unit="D", origin="1899-12-30").dt.round("s")
-            return _format_dates(series, stamps), True
-    if good < len(filled) * (0.6 if named_date else 0.95):
+            return _format_dates(series, stamps, fixed), True
+    if good < len(filled) * (0.6 if named_date else 0.95) and not (fixed and good):
         return None, True
     day_first, certain = _day_first([m.groups() for m in matches.values() if m])
+    if fixed is not None:
+        day_first = fixed.setdefault("day_first", day_first)
 
     def build(m) -> Any:
         a, b, c, hour, minute, second, mark = m.groups()
@@ -300,13 +335,15 @@ def _parse_dates(series: pd.Series, named_date: bool) -> Tuple[Optional[pd.Serie
 
     built = {t: build(m) if m else pd.NaT for t, m in matches.items()}
     stamps = filled.map(lambda v: built.get(v, pd.NaT) if isinstance(v, str) else (pd.Timestamp(v) if hasattr(v, "year") else pd.NaT))
-    return _format_dates(series, pd.to_datetime(stamps, errors="coerce")), certain
+    return _format_dates(series, pd.to_datetime(stamps, errors="coerce"), fixed), certain
 
 
-def _format_dates(series: pd.Series, stamps: pd.Series) -> pd.Series:
+def _format_dates(series: pd.Series, stamps: pd.Series, fixed: Optional[Dict[str, bool]] = None) -> pd.Series:
     """ISO text. The hour is written only when the file has real hours, otherwise every sale would look like midnight."""
     known = stamps.dropna()
     has_time = bool((known != known.dt.normalize()).any()) if len(known) else False
+    if fixed is not None:
+        has_time = fixed.setdefault("has_time", has_time)
     text = stamps.dt.strftime("%Y-%m-%d %H:%M:%S" if has_time else "%Y-%m-%d")
     return text.where(text.notna(), None).reindex(series.index).astype(object).where(lambda s: s.notna(), None)
 
@@ -326,16 +363,23 @@ def _parse_times(series: pd.Series) -> Optional[pd.Series]:
 
 
 # ------------------------------------------------------------------- tables
-def _drop_report_rows(body: pd.DataFrame, header: List[Any], roles: List[str], notes: List[str]) -> pd.DataFrame:
+def _drop_report_rows(body: pd.DataFrame, header: List[Any], roles: List[str], notes: List[str], ends_here: bool = True) -> pd.DataFrame:
     """Removes page headers repeated inside the table and total rows, which would double every sum."""
     names = [str(h).strip() for h in header]
-    repeated = body.apply(lambda row: sum(str(v).strip() == n for v, n in zip(row, names) if n and not _is_empty(v)) >= max(2, len([n for n in names if n]) * 0.6), axis=1)
+    named = [i for i, (n, h) in enumerate(zip(names, header)) if n and not _is_empty(h)]
+    written_as = lambda c: c if len(c) > 5000 and _only_text(c) else c.astype(str).str.strip()  # noqa: E731
+    same = sum((written_as(body.iloc[:, i]) == names[i]).astype(int) for i in named) if named else pd.Series(0, index=body.index)
+    repeated = same >= max(2, len([n for n in names if n]) * 0.6)
     filled = body.notna().sum(axis=1)
-    usual = filled.median()
-    totals = body.apply(lambda row: any(isinstance(v, str) and _TOTAL_RE.match(normalize_arabic(v)) for v in row), axis=1) & (filled < usual)
+    fewer = body[filled < filled.median()]
+    totals = pd.Series(False, index=body.index)
+    for i in range(fewer.shape[1]):
+        values = fewer.iloc[:, i].dropna()
+        written = {v for v in values.unique() if isinstance(v, str) and _TOTAL_RE.match(normalize_arabic(v))}
+        totals.loc[values[values.isin(written)].index] = True
     # a total row is sometimes written without the word: only numbers, and no item, invoice or date
     keys = [i for i, r in enumerate(roles) if r in ("invoice", "date", "product", "code", "customer")]
-    if len(keys) >= 2 and len(body) > 2:
+    if len(keys) >= 2 and len(body) > 2 and ends_here:
         last = body.index[-1]
         if body.loc[last].iloc[keys].isna().all() and body.iloc[:-1, keys].notna().all(axis=1).mean() > 0.9:
             totals.loc[last] = True
@@ -345,8 +389,11 @@ def _drop_report_rows(body: pd.DataFrame, header: List[Any], roles: List[str], n
     return body[~(repeated | totals)]
 
 
-def clean_table(raw: pd.DataFrame, name: str, overrides: Optional[Dict[str, str]] = None) -> Optional[ImportedTable]:
-    """One sheet as it is in the file, without headers, to a table that can be queried."""
+def clean_table(raw: pd.DataFrame, name: str, overrides: Optional[Dict[str, str]] = None, fixed: Optional[Dict[str, Any]] = None) -> Optional[ImportedTable]:
+    """One sheet as it is in the file, without headers, to a table that can be queried.
+
+    `fixed` is filled with what was decided here, so that the rest of a large file can be read the same way (build_table).
+    """
     raw = raw.map(_clean_text).astype(object)
     raw = raw.where(raw.notna(), None).dropna(axis=0, how="all").dropna(axis=1, how="all").reset_index(drop=True)
     if raw.empty:
@@ -363,13 +410,18 @@ def clean_table(raw: pd.DataFrame, name: str, overrides: Optional[Dict[str, str]
     if not body.empty:
         body = _drop_report_rows(body, header, roles, notes).reset_index(drop=True)
     roles = _settle_roles(roles, header, overrides)
+    if "date" not in roles and "time" in roles and (at := roles.index("time")) is not None and str(header[at]).strip() not in overrides:
+        if _parse_dates(body.iloc[:3000, at], False)[0] is not None:
+            roles[at] = "date"  # "order_time" that holds the day as well
 
     found = _roles_from_values(body, roles, [str(h or "").strip() in overrides for h in header])
     if found:
         roles = [found.get(i, r) for i, r in enumerate(roles)]
         shown = "، ".join(f"{header[i] if not _is_empty(header[i]) else f'عمود {i + 1}'} = {ROLE_LABELS[r]}" for i, r in found.items())
         notes.append(f"أسماء بعض الأعمدة مش واضحة، فعرفت معناها من محتواها: {shown}. تأكد منها.")
-    return build_table(name, body, header, roles, notes)
+    if fixed is not None:
+        fixed.update(header=header, roles=list(roles), cells=list(raw.columns))
+    return build_table(name, body, header, roles, notes, fixed)
 
 
 _PAYMENT_VALUES = re.compile(r"نقد|كاش|فيزا|بطاق|ماستر|مدى|كليك|محفظ|شيك|آجل|اجل|ذمم|cash|card|visa|master|credit|wallet|cheque", re.IGNORECASE)
@@ -458,8 +510,14 @@ def _roles_from_values(body: pd.DataFrame, roles: List[str], fixed: List[bool]) 
     return out
 
 
-def build_table(name: str, body: pd.DataFrame, header: List[Any], roles: List[str], notes: List[str]) -> ImportedTable:
-    """Reads the values of every column according to its role and prepares the table for calculations."""
+def build_table(name: str, body: pd.DataFrame, header: List[Any], roles: List[str], notes: List[str], fixed: Optional[Dict[str, Any]] = None) -> ImportedTable:
+    """Reads the values of every column according to its role and prepares the table for calculations.
+
+    `fixed` holds the decisions of the first part of a large file. They are written there once and followed afterwards.
+    """
+    roles, fixed = list(roles), {} if fixed is None else fixed
+    read_as: Dict[int, str] = fixed.setdefault("read_as", {})
+    dates: Dict[int, Dict[str, bool]] = fixed.setdefault("dates", {})
     frame = pd.DataFrame(index=body.index)
     unsure_dates = False
     used: set = set()
@@ -467,19 +525,33 @@ def build_table(name: str, body: pd.DataFrame, header: List[Any], roles: List[st
     for i, head in enumerate(header):
         series, role = body.iloc[:, i], roles[i]
         parsed = None
-        if _is_empty(head) and series.notna().mean() < 0.02:
+        known = read_as.get(i, "")
+        if role == "date" and known in ("number", "text"):
+            role = ""
+        if known == "skip" or (not known and _is_empty(head) and series.notna().mean() < 0.02):
+            read_as[i] = "skip"
             continue  # a stray cell outside the table
-        if role == "time":
+        if role == "time" and known in ("", "time"):
             parsed = _parse_times(series)
-        if parsed is None and role not in _NUMBER_ROLES | _IDENTIFIER_ROLES:
-            parsed, certain = _parse_dates(series, role == "date")
+            read_as[i] = "time" if parsed is not None else known
+        if parsed is None and (known == "date" or (not known and role not in _NUMBER_ROLES | _IDENTIFIER_ROLES)):
+            parsed, certain = _parse_dates(series, role == "date" or known == "date", dates.setdefault(i, {}))
             unsure_dates |= parsed is not None and not certain
-            if role == "date" and parsed is None:
+            if parsed is not None:
+                read_as[i] = "date"
+            elif role == "date" and not known:
                 role = ""  # "اليوم" may hold day names
+        if parsed is None and known in ("", "number") and role not in _NAME_ROLES:
+            parsed = _parse_numbers(series, role, sure=known == "number")
+            read_as[i] = "number" if parsed is not None else known
+        if parsed is None and known in ("date", "time", "number"):
+            parsed = pd.Series(None, index=series.index, dtype=object)  # nothing readable in this part
         if parsed is None:
-            parsed = _parse_numbers(series, role)
-        if parsed is None:
-            parsed = series if series.dtype.kind in "iu" else series.map(_plain_value)
+            read_as[i] = "text"
+            if role in _NAME_ROLES:
+                parsed = series if _only_text(series) else series.map(lambda v: None if _is_empty(v) else str(_plain_value(v)))
+            else:
+                parsed = series if series.dtype.kind in "iu" or _only_text(series) else series.map(_plain_value)
         own_name = _clean_name(head, i, set())
         final = _clean_name(own_name if own_name.lower() in _KNOWN_NAMES else ROLE_NAMES.get(role) or head, i, used)
         parsed = parsed.infer_objects()
@@ -494,7 +566,7 @@ def build_table(name: str, body: pd.DataFrame, header: List[Any], roles: List[st
     written = " ".join([str(header[i]) for i in money] + [str(v) for i in money for v in body.iloc[:20, i] if isinstance(v, str)])
     currency = next((symbol for symbol, rx in _CURRENCY_NAMES if re.search(rx, written, re.IGNORECASE)), "")
     table = ImportedTable(name=name, frame=frame, columns=columns, notes=notes, currency=currency)
-    _finish_shop_table(table)
+    _finish_shop_table(table, fixed)
     expenses = table.kind == "purchases" and not {"product", "code", "supplier"} & {c["role"] for c in table.columns}
     if not table.kind or expenses:  # not shop data: leave the names as the file has them
         used = set()
@@ -524,10 +596,25 @@ def _settle_roles(roles: List[str], header: List[Any], overrides: Dict[str, str]
             seen.add(role)
     if "name" in out:
         out[out.index("name")] = "product" if "product" not in out and seen & {"qty", "stock", "unit_price", "code"} else ""
+    if "branch" not in out and {"date", "invoice"} & seen and (shops := [i for i, h in enumerate(header) if not out[i] and _SHOP_NUMBER.match(full_words(h))]):
+        out[shops[0]] = "branch"  # "store_nbr": the shops are known by a number only
     return ["" if r == "name" else r for r in out]
 
 
-def _finish_shop_table(table: ImportedTable) -> None:
+def _kind_of_table(name: str, frame: pd.DataFrame, col: Dict[str, str]) -> str:
+    who = {"invoice", "product", "customer", "code"} & set(col)
+    if _PURCHASE_RE.search(normalize_arabic(name)) or ("supplier" in col and "customer" not in col and "date" in col):
+        return "purchases"
+    if {"stock", "min_level"} & set(col) and not {"invoice", "customer"} & set(col):
+        return "stock"
+    if "date" in col and who and ({"total", "net", "qty"} & set(col) or {"invoice", "unit_price"} <= set(col)):
+        return "sales"
+    if "date" in col and {"total", "net"} & set(col) and not who and frame[col["date"]].nunique() >= len(frame) * 0.9:
+        return "daily"
+    return "stock" if {"product", "code"} & set(col) and {"stock", "qty", "unit_price", "cost"} & set(col) else ""
+
+
+def _finish_shop_table(table: ImportedTable, fixed: Dict[str, Any]) -> None:
     """Decides what the table is and fills in what every calculation needs."""
     frame, notes = table.frame, table.notes
     col = {c["role"]: c["name"] for c in table.columns if c["role"]}
@@ -541,19 +628,9 @@ def _finish_shop_table(table: ImportedTable) -> None:
         next(c for c in table.columns if c["name"] == old).update(role=new_role, name=new)
         col[new_role] = new
 
-    label = normalize_arabic(table.name)
-    who = {"invoice", "product", "customer", "code"} & set(col)
-    if _PURCHASE_RE.search(label) or ("supplier" in col and "customer" not in col and "date" in col):
-        table.kind = "purchases"
+    table.kind = fixed["kind"] if "kind" in fixed else fixed.setdefault("kind", _kind_of_table(table.name, frame, col))
+    if table.kind == "purchases":
         return
-    if {"stock", "min_level"} & set(col) and not {"invoice", "customer"} & set(col):
-        table.kind = "stock"
-    elif "date" in col and who and ({"total", "net", "qty"} & set(col) or {"invoice", "unit_price"} <= set(col)):
-        table.kind = "sales"
-    elif "date" in col and {"total", "net"} & set(col) and not who and frame[col["date"]].nunique() >= len(frame) * 0.9:
-        table.kind = "daily"
-    elif {"product", "code"} & set(col) and {"stock", "qty", "unit_price", "cost"} & set(col):
-        table.kind = "stock"
     if table.kind == "stock":
         for role in ("date", "time"):  # the day an item was added is not a sale date
             if role in col:
@@ -580,7 +657,8 @@ def _finish_shop_table(table: ImportedTable) -> None:
 
     numeric = lambda role: pd.to_numeric(frame[col[role]], errors="coerce") if role in col else None  # noqa: E731
     qty, price, amount_role = numeric("qty"), numeric("unit_price"), "net" if "net" in col else "total" if "total" in col else ""
-    if amount_role and "invoice" in col and qty is not None and price is not None:
+    whole_invoice = False
+    if fixed.get("whole_invoice") is None and amount_role and "invoice" in col and qty is not None and price is not None:
         # "إجمالي الفاتورة" repeated on every row of the invoice must not be added up row by row
         groups = frame.assign(_a=numeric(amount_role), _l=(qty * price).round(2)).dropna(subset=["_a", "_l"]).groupby(col["invoice"])
         sizes = groups.size()
@@ -588,15 +666,16 @@ def _finish_shop_table(table: ImportedTable) -> None:
         if len(several):
             stats = groups["_a"].agg(["min", "max"]).loc[several]
             lines = groups["_l"].agg(["sum", "min", "max"]).loc[several]
-            fixed = (stats["max"] - stats["min"]).abs() < 0.01
+            steady = (stats["max"] - stats["min"]).abs() < 0.01
             differs = (lines["sum"] - stats["max"]).abs() <= (lines["sum"] - stats["max"] / sizes[several]).abs()
             varied = (lines["max"] - lines["min"]).abs() > 0.01
-            if fixed.mean() > 0.95 and varied.any() and differs[varied].mean() > 0.8:
-                old = col.pop(amount_role)
-                frame.rename(columns={old: "قيمة_الفاتورة_كاملة"}, inplace=True)
-                next(c for c in table.columns if c["name"] == old).update(role="", name="قيمة_الفاتورة_كاملة")
-                notes.append("قيمة الفاتورة مكررة على كل سطر، فالمبيعات محسوبة من الكمية × السعر.")
-                amount_role = "total" if "total" in col else ""
+            whole_invoice = bool(steady.mean() > 0.95 and varied.any() and differs[varied].mean() > 0.8)
+    if fixed.setdefault("whole_invoice", whole_invoice) and amount_role:
+        old = col.pop(amount_role)
+        frame.rename(columns={old: "قيمة_الفاتورة_كاملة"}, inplace=True)
+        next(c for c in table.columns if c["name"] == old).update(role="", name="قيمة_الفاتورة_كاملة")
+        notes.append("قيمة الفاتورة مكررة على كل سطر، فالمبيعات محسوبة من الكمية × السعر.")
+        amount_role = "total" if "total" in col else ""
     if not amount_role and qty is not None and price is not None:
         frame[ROLE_NAMES["total"]] = (qty * price).round(3)
         table.columns.append({"original": "الكمية × السعر", "role": "total", "name": ROLE_NAMES["total"]})
@@ -611,12 +690,13 @@ def _finish_shop_table(table: ImportedTable) -> None:
             if role in col and returned.any():
                 values = numeric(role)
                 frame[col[role]] = values.where(~returned, -values.abs())
-        if returned.any():
+        if returned.any() or fixed.get("in_parts"):
             if "invoice" in col:  # a return is not one more invoice
                 numbers = frame[col["invoice"]].astype(object)
                 frame["رقم_المرتجع"] = numbers.where(returned, None)
                 frame[col["invoice"]] = numbers.where(~returned, None)
                 table.columns.append({"original": "رقم المرتجع", "role": "", "name": "رقم_المرتجع"})
+        if returned.any():
             notes.append(f"{int(returned.sum())} سطر مرتجع انطرح من المبيعات.")
         if cancelled.any():
             table.frame = frame[~cancelled].reset_index(drop=True)
@@ -682,19 +762,22 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def separator(lines: List[str]) -> str:
+    def fit(sep: str) -> Tuple[float, int]:
+        widths = [len(r) for r in csv.reader(lines, delimiter=sep)]
+        common = max(set(widths), key=widths.count) if widths else 1
+        return (widths.count(common) / len(widths) if common > 1 else 0, common)
+
+    return max((",", ";", "\t", "|"), key=fit)
+
+
 def _read_text_table(data: bytes) -> pd.DataFrame:
     text = _decode(data)
     lines = [line for line in text.splitlines()[:200] if line.strip()]
     if lines and re.match(r"^sep=.$", lines[0].strip()):
         text, lines = text.split("\n", 1)[1], lines[1:]
 
-    def fit(sep: str) -> Tuple[float, int]:
-        widths = [len(r) for r in csv.reader(lines, delimiter=sep)]
-        common = max(set(widths), key=widths.count) if widths else 1
-        return (widths.count(common) / len(widths) if common > 1 else 0, common)
-
-    best = max((",", ";", "\t", "|"), key=fit)
-    rows = list(csv.reader(io.StringIO(text), delimiter=best))
+    rows = list(csv.reader(io.StringIO(text), delimiter=separator(lines)))
     width = max((len(r) for r in rows), default=0)
     return pd.DataFrame([r + [None] * (width - len(r)) for r in rows], dtype=object)
 
@@ -723,13 +806,20 @@ def _read_raw_sheets(path: str, is_csv: bool) -> List[Tuple[str, pd.DataFrame]]:
     return sheets
 
 
+def names_from_codes(tables: List[ImportedTable], overrides: Dict[str, str]) -> Dict[str, str]:
+    """When the items have codes and nothing in the file names them, the code is the name: {header: "product"}."""
+    roles = {c["role"] for t in tables for c in t.columns}
+    sold = next((t for t in tables if t.kind == "sales"), None)
+    code = next((c["original"] for c in sold.columns if c["role"] == "code"), None) if sold else None
+    return {code: "product"} if code and "product" not in roles and code not in overrides else {}
+
+
 def import_file(path: str, is_csv: bool = False, overrides: Optional[Dict[str, str]] = None) -> List[ImportedTable]:
     """Every table in the file, cleaned, with names that are safe and unique."""
-    tables = []
-    for sheet, raw in _read_raw_sheets(path, is_csv):
-        table = clean_table(raw, sheet, overrides)
-        if table is not None:
-            tables.append(table)
+    sheets, overrides = _read_raw_sheets(path, is_csv), overrides or {}
+    tables = [t for t in (clean_table(raw, sheet, overrides) for sheet, raw in sheets) if t is not None]
+    if named := names_from_codes(tables, overrides):
+        tables = [t for t in (clean_table(raw, sheet, {**overrides, **named}) for sheet, raw in sheets) if t is not None]
     tables = merge_same_sheets(tables)
     if not tables:
         raise ValueError("الملف فاضي أو ما فيه جدول بيانات.")
@@ -737,6 +827,11 @@ def import_file(path: str, is_csv: bool = False, overrides: Optional[Dict[str, s
     items = item_list_from_sales(sold) if sold and not any(t.kind == "stock" for t in tables) else None
     if items:
         tables.append(items)
+    return name_tables(tables)
+
+
+def name_tables(tables: List[ImportedTable]) -> List[ImportedTable]:
+    """Names that are safe in SQL, different from each other, and say it when a table holds sales."""
     used: set = set()
     for t in tables:
         name = re.sub(r"[^\w]", "_", t.name).strip("_").lower() or "data"

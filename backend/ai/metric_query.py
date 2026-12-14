@@ -83,7 +83,16 @@ USAGE_WORDS = set("مستخدمه مستخدم المستخدمه المستخد
 # words that change nothing in what is being asked
 EXTRA_KNOWN = set("""كيف قديه هيك يعني شويه بالضبط لحد هسا هسه عندو وصلنا نشوف شوف شوفلي خبرني حكيلي ممكن بتقدر تقدر ياريت رجاء فضلك سمحتي ثاني ثانيه تانيه تاني
     بالمجموع مجموعه معظم اغلب غالبا عاده دايما بتشتري بيشتروا يشتروه بيشتروه عليهم فيهم منهم الهم""".split())
-UNSOLD_PATTERN = re.compile(r"\b(?:ما|لم|مش|ولا|(?:ال)?غير)\s+(?:انباع\w*|بعنا\w*|تنباع|بتنباع|بنباع|يباع|تباع|مبيوع\w*|مباع\w*)|\bراكد\w*|\bالراكد\w*")
+# "بالعروض"، "بدون عروض": about a yes/no column of the sales that tells whether the item was on offer
+PROMO_COLUMN = re.compile(r"promo|on_?offer|on_?sale|عروض|^(?:عليه_)?عرض$|تنزيلات", re.IGNORECASE)
+PROMO_WORDS = re.compile(r"\b(?:(بدون|من غير|بلا|مش|خارج|مو|without|not) )?(?:(?:ب|ع|علي|في|من|ضمن|وقت|خلال|on|in|during) ?)?(?:(?:ال|بال|عال|وال)?(?:عروض|عروضات|تنزيلات)|عليها عرض|عليه عرض|بعرض|(?:the )?(?:promotions?|promo|offers?|special offers?))\b")
+YES, NO = {"true", "yes", "y", "t", "1", "نعم", "اه"}, {"false", "no", "n", "f", "0", "لا"}
+UNSOLD_PATTERN = re.compile(r"\b(?:و?ما|لم|مش|ولا|(?:ال)?غير)\s+(?:انباع\w*|بعنا\w*|تنباع|بتنباع|بنباع|يباع|تباع|مبيوع\w*|مباع\w*)|\bراكد\w*|\bالراكد\w*")
+MAX_NAMES = 5000
+RETURNS = re.compile(r"\b(?:ال|لل|بال)?(?:مرتجع(?:ه|ات)?|ترجيع|ارجاع|استرجاع)\b|\b(?:رجعت|رجعوا|انرجعت|ترجعت|returns?|returned|refunds?|refunded)\b")
+VISIT_QUESTION = re.compile(r"مشاهد|نقرات|سله|انشاف|تنشاف|ينشاف|تحويل|انضاف|\b(?:views?|viewed|carts?|clicks?|conversion)\b")
+VISIT_WORDS = re.compile(r"\b(?:(?:و|اللي )?(?:ال[يه]ها|الها|عليها|عندها|فيها) )?(?:ال|و)?(?:مشاهدات|مشاهده|زيارات|نقرات|انشافت|تنشاف|بتنشاف|شافوها|شافها|زاروها|انضافت|انضافوا|حطوها)\b"
+                         r"|\b(?:لل|بال|ال|عال)سله\b|\b(?:كثيره?|كتيره?|عاليه|بس|لكن|ولكن|وما|الناس|الزباين|الزوار)\b")
 STOPWORDS = set(
     """شو ايش ما هو هي هم مين من في فيه فيها عن علي الي ب و ل ال مع يا هل لو سمحت بدي اعطيني اعطني ورجيني فرجيني اعرض اعرضلي
     طلعلي احسبلي احسب عنا عندنا عندي عندكم لدينا لديكم لديها لدي لديه المتجر متجر المحل محل المحلات محلات الشركه اجمالي الاجمالي
@@ -306,10 +315,21 @@ class _Source:
         self.stock: Dict[str, Any] = {}
         self.customers: Dict[str, Any] = {}
         self.invoices: Dict[str, Any] = {}  # one row per invoice, when a sheet writes an invoice over several rows
+        self.in_units = False  # the sales say how many pieces were sold, and no price: "revenue" is pieces then
+        self.promo: Tuple[List[str], List[str]] = ()  # how "on offer" and "not on offer" are written
         if all(t in self.tables for t in ("sales", "sale_items", "products")):
             self._build_relational()
         else:
             self._build_flat()
+
+    def _find_promo(self, table: str, cols: List[str], fields: Dict[str, Tuple[str, str]]) -> None:
+        for name in filter(PROMO_COLUMN.search, cols):
+            _, rows, _ = self.db.execute_query(f"SELECT DISTINCT {self.q(name)} AS v FROM {self.q(table)}")
+            values = {str(r["v"]).strip().lower(): str(r["v"]) for r in rows[:5] if r["v"] is not None and str(r["v"]).strip()}
+            yes, no = [v for k, v in values.items() if k in YES], [v for k, v in values.items() if k in NO]
+            if yes and len(yes) + len(no) == len(values):
+                fields["promo"], self.promo = (f"s.{self.q(name)}", ""), (yes, no or [""])
+                return
 
     def _has(self, table: str, *cols: str) -> bool:
         real = [c.lower() for c in self._cols.get(self.tables.get(table, ""), [])]
@@ -436,13 +456,15 @@ class _Source:
             }
             return {k: (col(alias, v), "") for k, v in found.items() if v and not v.lower().endswith("_id")}
 
-        if src and src.get("amt_col"):
-            cols, amt = src["cols"], col("s", src["amt_col"])
-            qty = pick(cols, ("quantity", "الكمية", "qty", "كمية", "عدد_القطع"))
+        counts_only = bool(src and not src.get("amt_col") and src.get("date_col") and src.get("qty_col"))
+        if src and (src.get("amt_col") or counts_only):
+            self.in_units = counts_only
+            cols, amt = src["cols"], col("s", src["amt_col"] or src["qty_col"])
+            qty = None if counts_only else pick(cols, ("quantity", "الكمية", "qty", "كمية", "عدد_القطع"))
             inv = pick(cols, ("invoice_number", "رقم_الفاتورة", "invoice_id", "order_id", "sale_id", "فاتورة"))
             disc = pick(cols, ("discount", "الخصم", "خصم"))
             # a bare unit price is not a line total
-            if any(k in src["amt_col"].lower() for k in ("price", "سعر")):
+            if not counts_only and any(k in src["amt_col"].lower() for k in ("price", "سعر")):
                 amt = f"{amt} * {col('s', qty)}" if qty else ""
             if amt:
                 fields = role_fields(cols, "s")
@@ -454,6 +476,8 @@ class _Source:
                     "revenue": (f"SUM({amt})", ""), "invoices": (invoices, ""),
                     "avg_invoice": (f"SUM({amt}) / NULLIF({invoices}, 0)", ""),
                 }
+                if counts_only:  # without a number on it, a row is an item of a day and not an invoice
+                    measures = {"revenue": measures["revenue"], **({"invoices": measures["invoices"]} if inv else {})}
                 if not invoices:
                     measures = {"revenue": measures["revenue"]}
                 if qty and invoices:
@@ -466,6 +490,7 @@ class _Source:
                     measures["profit"] = (f"SUM({amt} - COALESCE({col('s', unit_cost)}, 0) * {col('s', qty)})", "")
                 if disc:
                     measures["discount"] = (f"SUM({col('s', disc)})", "")
+                self._find_promo(src["table"], cols, fields)
                 if "customer" in fields:
                     measures["customers"] = (f"COUNT(DISTINCT {fields['customer'][0]})", "")
                 if "product" in fields:
@@ -474,7 +499,7 @@ class _Source:
                     "base": f"{self.q(src['table'])} s", "joins": {}, "fields": fields,
                     "date": col("s", src["date_col"]) if src.get("date_col") else "",
                     "sale_measures": measures, "item_measures": measures, "item_aliases": set(),
-                    "invoice": col("s", inv) if inv else "", "net": amt, "daily": daily, "gross_note": False,
+                    "invoice": col("s", inv) if inv and not counts_only else "", "net": amt, "daily": daily, "gross_note": False,
                     "discount": "", "customer_key": fields.get("customer", ("",))[0],
                 }
 
@@ -589,9 +614,10 @@ class MetricQueryEngine:
     # -------------------------------------------------------------- cached facts about the data
     def _load(self) -> Optional[_Source]:
         key = (id(self.db.engine), self.db.data_version)
-        if self._source is None or key != self._source_key or time.time() - self._loaded_at > 300:
+        if self._source is None or key != self._source_key or (not self.db.imported_tables and time.time() - self._loaded_at > 300):
             self._source, self._source_key, self._loaded_at = _Source(self.db), key, time.time()
             self._values, self._max_date, self._min_date = {}, None, None
+            self._wide: Dict[str, Dict[str, Any]] = {}  # fields with more names than can be kept in memory
             if self._source.sales.get("date"):
                 d = self._source.sales["date"]
                 _, rows, err = self.db.execute_query(f"SELECT MAX({d}) AS mx, MIN({d}) AS mn FROM {self._source.sales['base']}")
@@ -621,8 +647,10 @@ class MetricQueryEngine:
                     continue
                 expr, alias = fact["fields"][field]
                 sql = f"SELECT DISTINCT {expr} AS v FROM {fact['base']}{self._joins(fact, {alias} - {''})} WHERE {expr} IS NOT NULL"
-                _, rows, err = self.db.execute_query(format_limit_query(sql, 5000, src.dialect))
+                _, rows, err = self.db.execute_query(format_limit_query(sql, MAX_NAMES, src.dialect))
                 if not err:
+                    if len(rows) >= MAX_NAMES:
+                        self._wide[field] = fact
                     seen = {v for v, _ in found}
                     for r in rows:
                         v = str(r["v"])
@@ -632,6 +660,33 @@ class MetricQueryEngine:
                     break
             self._values[field] = found
         return self._values[field]
+
+    def _look_up_names(self, prompt: str) -> None:
+        """With very many items only the names that hold a word of the question are brought, from all of them."""
+        src = self._load()
+        for field in ("product", "customer"):
+            if any(f and field in f["fields"] for f in (src.customers, src.stock, src.sales)):
+                self._field_values(field)
+        if not self._wide:
+            return
+        known = STOPWORDS | set(METRIC_WORDS) | set(DIM_NOUNS) | COUNT_WORDS | HIGH_WORDS | LOW_WORDS | GROUP_WORDS | COMPARE_WORDS | USAGE_WORDS | set(TREND_WORDS) | EXTRA_KNOWN
+        words = list(dict.fromkeys(w for w in _tokens(prompt) if len(w) > 2 and not set(_forms(w)) & known))[:8]
+        for field, fact in self._wide.items():
+            expr, alias = fact["fields"][field]
+            self._values[field] = []
+            if not words:
+                continue
+            # the letters that people write in two ways match any letter: "فستان" and "فُستان", "مكيفة" and "مكيفه"
+            has = " + ".join(f"(CASE WHEN {' OR '.join(f'{expr} LIKE {src.literal(chr(37) + re.sub(chr(91) + 'اأإآهةيىئوؤ' + chr(93), '_', form) + chr(37))}' for form in sorted(_variants(w)) if len(form) > 2) or '1=0'} THEN 1 ELSE 0 END)" for w in words)
+            sql = f"SELECT v, hits FROM (SELECT DISTINCT {expr} AS v, {has} AS hits FROM {fact['base']}{self._joins(fact, {alias} - {''})} WHERE {expr} IS NOT NULL) x WHERE hits > 0 ORDER BY hits DESC"
+            _, rows, err = self.db.execute_query(format_limit_query(sql, MAX_NAMES, src.dialect))
+            if err:
+                continue
+            if len(rows) >= MAX_NAMES:  # too many to bring: keep the best matches, and only when all of them are here
+                least = rows[-1]["hits"]
+                rows = [r for r in rows if r["hits"] > least]
+            self._values[field] = [(str(r["v"]), [_variants(t) for t in _tokens(str(r["v"]))]) for r in rows if str(r["v"]).strip()]
+        self._values.pop("full names", None)
 
     def names(self, field: str) -> List[str]:
         """The different products, categories or branches of the store."""
@@ -715,6 +770,12 @@ class MetricQueryEngine:
         if src.sales.get("date") and "hour" not in src.sales["fields"] and re.search(
                 r"\bساعه\b|\b(?:ال|ب|بال|عال)(?:صبح|مسا|مساء|ليل|ظهر|عصر)(?!\w)", text):
             return "بياناتك فيها تاريخ البيع بدون الساعة، فما بقدر أفصل الصبح عن المسا."
+        if src.in_units:
+            asks = {METRIC_WORDS.get(f) for f in asked}
+            if asks & {"profit", "discount", "price"} or asked & {"ايراد", "ايرادات", "دخل", "مصاري", "دينار", "دنانير"}:
+                return "بياناتك فيها عدد القطع المباعة بس، بدون أسعار، فما بقدر أحسب مبالغ أو أرباح. ضيف عمود السعر حتى أقدر."
+            if "invoice" in asks and "invoices" not in src.sales["sale_measures"]:
+                return "بياناتك المتصلة ما فيها معلومات عن رقم الفاتورة، فما بقدر أجاوب على هذا السؤال منها."
         about_sales = {METRIC_WORDS.get(f) for f in asked} & {"revenue", "sold", "bought", "invoice", "profit", "discount"}
         if self.db.is_sales_only() and ({METRIC_WORDS.get(f) for f in asked} & {"stock"} or asked & {"نواقص", "ناقص", "جرد"}):
             return "البيانات اللي ربطتها فيها مبيعات بس، وما لقيت فيها كميات المخزون. ضيف إلها جدول أو صفحة للأصناف وكمياتها حتى أقدر أجاوب."
@@ -727,7 +788,7 @@ class MetricQueryEngine:
             return "البيانات اللي ربطتها ملخص يومي: فيها مجموع كل يوم، وما فيها تفاصيل الأصناف أو الزبائن."
         elif about_sales and "product" not in src.sales["fields"] and any(DIM_NOUNS.get(f, ("",))[0] == "product" for f in asked):
             return "جدول المبيعات اللي ربطته ما فيه أسماء الأصناف، فما بقدر أعرف شو انباع."
-        elif about_sales and "units" not in src.sales["sale_measures"] and any(METRIC_WORDS.get(f) == "unit" for f in asked):
+        elif about_sales and not src.in_units and "units" not in src.sales["sale_measures"] and any(METRIC_WORDS.get(f) == "unit" for f in asked):
             return "جدول المبيعات اللي ربطته ما فيه عمود كمية، فما بقدر أعد القطع."
         return self._unknown_name_note(text)
 
@@ -744,6 +805,18 @@ class MetricQueryEngine:
         return [w for w in text.split() if len(w) > 2 and not w.isdigit() and not set(_lex(w)) & (known | names)
                 and self._match_entities([w], set()) is None]
 
+    def _never_written(self, sql: str, column: str, literal: str) -> str:
+        """The model asks for "yes" in a column that holds True and False."""
+        src = self._source
+        table = next((t for t in self.db.imported_tables if t["name"] in sql for c in src._cols.get(t["name"], []) if c.lower() == column.lower()), None)
+        if not table or re.fullmatch(r"[\d\-:%.\s]+", literal):
+            return ""
+        _, rows, error = self.db.execute_query(f"SELECT DISTINCT {src.q(column)} AS v FROM {src.q(table['name'])} WHERE {src.q(column)} IS NOT NULL LIMIT 13", seconds=20)
+        values = [str(r["v"]) for r in rows or []]
+        if error or not values or len(values) > 12 or any(literal.strip("%").lower() in v.lower() for v in values):
+            return ""
+        return f"The column {column} never holds '{literal}'. Its values are: {', '.join(values)}."
+
     def model_sql_problem(self, sql: str, prompt: str, asked: str) -> str:
         """Why the model's query cannot be trusted for this question, or an empty string."""
         if not self.literals_match(sql, asked):
@@ -757,6 +830,8 @@ class MetricQueryEngine:
                     fields.setdefault(re.sub(r"\W", "", expr.partition(".")[2]).lower(), field)
         for column, literal in re.findall(r"(\w+)[\]\"`]?\s*(?:NOT\s+)?(?:LIKE|=|<>|!=)\s*N?'([^']*)'", sql, re.I):
             field, wanted = fields.get(column.lower()), normalize_arabic(literal.replace("%", " ")).strip()
+            if not field and wanted and self.db.imported_tables and (hint := self._never_written(sql, column, literal)):
+                return hint
             if field and wanted and not any(wanted in normalize_arabic(v) for v, _ in self._field_values(field)):
                 return f"No stored {column} contains '{literal}', so this filter means nothing. Use the exact stored values."
         has_cost = any(re.search(r"cost|تكلف", c, re.I) for cols in src._cols.values() for c in cols)
@@ -841,8 +916,12 @@ class MetricQueryEngine:
             "stock": ("قطعة", "icon-stock"), "products": ("صنف", "icon-stock"), "stock_value": (currency, "icon-revenue"),
             "stock_value_sale": (currency, "icon-revenue"),
         }
+        if self._source.in_units:
+            wanted.update({m: ("قطعة", wanted[m][1]) for m in ("revenue", "avg_day", "avg_month")})
         counted = "stock" in stock.get("measures", {})
-        if has_sales and counted:
+        if has_sales and self._source.in_units and not counted:
+            names = [m for m in ("revenue", "products", "avg_day", "avg_month") if m != "products" or m in self._source.sales["sale_measures"]]
+        elif has_sales and counted:
             names = ["revenue", "invoices", "stock"]
         elif has_sales:
             names = [m for m in ("revenue", "invoices", "units", "avg_invoice", "avg_day", "avg_month")
@@ -1206,6 +1285,9 @@ class MetricQueryEngine:
         gross = False if invoices_asked else bool(re.search(r"\b(?:قبل|بدون|من غير) (?:ال)?(?:خصم|خصومات)\b", text))
         if gross:
             text = re.sub(r"\b(?:قبل|بدون|من غير) (?:ال)?(?:خصم|خصومات)\b", " ", text)
+        promo = PROMO_WORDS.search(text) if self._source.promo else None
+        if promo:
+            text = text[: promo.start()] + " " + text[promo.end():]
         text, exclude = self._take_exclusion(text)
         text, hours = self._take_hours(text)
         if threshold:
@@ -1219,6 +1301,10 @@ class MetricQueryEngine:
         text = re.sub(r"\b(?:ما|مش) (?:ب?[نت]?نباع\w*|انباع\w*|بعنا\w*|ب[نت]?بيع\w*) (?:(?:منه|منها|منهم) )?ك[تث]ير\b", "اقل مبيعا", text)
         unsold = bool(UNSOLD_PATTERN.search(text))
         text = UNSOLD_PATTERN.sub(" ", text)
+        if unsold:  # "ما انباع منه ولا قطعة"
+            text = re.sub(r"(?:\b(?:منه|منها|منهم) )?\bولا (?:قطعه|حبه|مره|وحده|اشي|شي)\b|\b(?:ابدا|نهائيا|بالمره)\b", " ", text)
+            if self._visits():
+                text = VISIT_WORDS.sub(" ", text)
         text = re.sub(r"\b(?:ال)?(طريقه|طرق|وسيله|وسائل) (?:ال)?دفع\b",
                       lambda m: "طرق_دفع" if m[1] in ("طرق", "وسائل") else "طريقه_دفع", text)
         text = re.sub(r"\b(?:ال|ب|بال)?يوم (?:ب|من|في )(?:ال)?اسبوع\b", "يوم_اسبوع", text)
@@ -1248,13 +1334,16 @@ class MetricQueryEngine:
         per_piece = r"\b(?:بالقطعه|بالحبه|لكل قطعه|لكل حبه|للقطعه)(?: (?:ال)?(?:وحده|واحده))?(?!\w)"
         if re.search(r"ربح|مكسب", text) and re.search(per_piece, text):
             margin, text = True, re.sub(per_piece, " ", text)
+        how_many = re.search(r"\b(?:ال|ب)?(?:اغلي|ارخص) (\d{1,2}|" + "|".join(w for w, n in NUMBER_WORDS.items() if n > 2) + r")\b", text)
+        if how_many:  # "أغلى 3 أصناف": not the 3 in the name of "طقم 3 قطع"
+            text = text[:how_many.start(1)] + text[how_many.end(1):]
         if price_rank or margin:
             text = re.sub(r"\b(?:ال|ب)?(?:اغلي|ارخص|هامش|هوامش|ربحيه)\b|\bنسبه (?=(?:ال)?ربح)|\bلكل (?=صنف|منتج)", " ", text)
         words = text.split()
         metrics: Dict[str, int] = {}
         dims: List[Tuple[int, str, bool]] = []
         high = low = compare = usage = wants_count = where_word = False
-        trend, top_n, attribute = 0, 0, ""
+        trend, top_n, attribute = 0, int(NUMBER_WORDS.get(how_many[1]) or how_many[1]) if how_many else 0, ""
         leftovers: List[Tuple[int, str]] = []
         known_fields = {*self._source.stock.get("fields", {}), *self._source.sales.get("fields", {})}
         for i, w in enumerate(words):
@@ -1325,7 +1414,7 @@ class MetricQueryEngine:
             matched = self._match_entities([w for _, w in leftovers], {"city", "customer_city"})  # "أكثر زبون ربح بمرج الحمام"
         if matched is None:
             return None
-        filters, repeated = {**matched[0], **lives, **({"hour": hours} if hours else {}), **({"product": [item]} if item else {})}, matched[1]
+        filters, repeated = {**matched[0], **lives, **({"hour": hours} if hours else {}), **({"product": [item]} if item else {}), **({"promo": self._source.promo[bool(promo[1])]} if promo else {})}, matched[1]
         if where_word and not attribute and set(filters) == {"branch"} and not metrics:
             attribute = "موقع"
         if attribute:
@@ -1719,6 +1808,8 @@ class MetricQueryEngine:
     def _pick_fact(self, spec: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any], bool]:
         """Return (fact table, measures, is_item_level) able to answer the spec."""
         src, metric = self._source, spec["metric"]
+        if metric == "products" and not src.stock and "product" in src.sales.get("fields", {}):
+            return src.sales, src.sales["item_measures"], True  # no item list: the items that were sold
         if metric in ("stock", "stock_value", "stock_value_sale", "avg_price", "lookup", "unsold") or (metric == "products" and not spec["from_sales"]):
             return src.stock, src.stock.get("measures", {}), False
         if metric == "customers" and not spec["from_sales"] and src.customers:
@@ -1738,7 +1829,11 @@ class MetricQueryEngine:
         return src.sales, src.sales["item_measures" if item else "sale_measures"], item
 
     def _compile(self, spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        src, metric, dim = self._source, spec["metric"], spec["dim"]
+        src = self._source
+        if src.in_units:
+            for key in ("metric", "sort"):
+                spec[key] = {"units": "revenue", "gross": "revenue", "avg_day_units": "avg_day", "avg_month_units": "avg_month"}.get(spec.get(key), spec.get(key))
+        metric, dim = spec["metric"], spec["dim"]
         if metric == "names":
             return self._compile_count_of_names(spec)
         if spec.get("having") or spec.get("absent") or spec.get("first_time"):
@@ -1749,6 +1844,8 @@ class MetricQueryEngine:
             return self._compile_limit(spec)
         fact, measures, item_level = self._pick_fact(spec)
         dim = spec["dim"]
+        if metric == "unsold" and not self._visits() and src.sales.get("date") and self._max_date and self.db.is_sales_only() and not src.sales.get("sold_key"):
+            return self._compile_stopped(spec)
         if not fact:
             return None
         if metric == "lookup":
@@ -1784,8 +1881,8 @@ class MetricQueryEngine:
             needed.add(alias)
             return e
 
-        alias_of = lambda m: MEASURE_ALIASES[m] if dim == "product" and m in MEASURE_ALIASES else MEASURES[m][0].replace(" ", "_") if m != "revenue" else "إجمالي_المبيعات"  # noqa: E731
-        columns = [(alias_of(m), self._measure_label(m, item_level), MEASURES[m][1]) for m in show]
+        alias_of = lambda m: self._pieces_alias(dim) if src.in_units and m == "revenue" else MEASURE_ALIASES[m] if dim == "product" and m in MEASURE_ALIASES else MEASURES[m][0].replace(" ", "_") if m != "revenue" else "إجمالي_المبيعات"  # noqa: E731
+        columns = [(alias_of(m), self._measure_label(m, item_level), self._kind_of(m)) for m in show]
         keys = {alias_of(m): m for m in show}
         main = alias_of(spec["sort"] if spec["sort"] in show else metric)
         periods = spec["periods"]
@@ -1820,8 +1917,8 @@ class MetricQueryEngine:
             label = self._measure_label(metric, item_level)
             return {"sql": f"SELECT {part} * 100.0 / NULLIF({total}, 0) AS {src.q('النسبة')}, {part} AS {src.q('القيمة')}, {total} AS {src.q('الإجمالي')} "
                            f"FROM {fact['base']}{self._joins(fact, needed)}{where}",
-                    "columns": [("النسبة", "النسبة من الإجمالي %", "count"), ("القيمة", label, MEASURES[metric][1]),
-                                ("الإجمالي", f"{label} - الكل", MEASURES[metric][1])], "item_level": item_level, "keys": {}, "main": "النسبة"}
+                    "columns": [("النسبة", "النسبة من الإجمالي %", "count"), ("القيمة", label, self._kind_of(metric)),
+                                ("الإجمالي", f"{label} - الكل", self._kind_of(metric))], "item_level": item_level, "keys": {}, "main": "النسبة"}
         if dim == "day" and not period and not spec["ranked"] and self._max_date:
             end = self._max_date + timedelta(days=1)
             period = _Period(end - timedelta(days=30), end, "آخر 30 يوم")
@@ -1860,8 +1957,17 @@ class MetricQueryEngine:
         return {"sql": sql, "columns": head + columns, "item_level": item_level,
                 "keys": keys, "main": main}
 
+    @staticmethod
+    def _pieces_alias(dim: str) -> str:
+        return "total_units_sold" if dim == "product" else "القطع_المباعة"
+
+    def _kind_of(self, measure: str) -> str:
+        return "count" if self._source.in_units and measure in ("revenue", "avg_day", "avg_month") else MEASURES[measure][1]
+
     def _measure_label(self, measure: str, item_level: bool) -> str:
         """Say whether a sales figure is after or before the invoice discount."""
+        if self._source.in_units:
+            measure = {"revenue": "units", "avg_day": "avg_day_units", "avg_month": "avg_month_units"}.get(measure, measure)
         if measure == "revenue":
             if item_level and self._source.sales.get("gross_note"):
                 return "المبيعات (قبل الخصم)"
@@ -2032,6 +2138,8 @@ class MetricQueryEngine:
             needed.add(alias)
             cols.append(("المخزون_الحالي", "المخزون الحالي", "count", e))
         order = f"MAX({fact['price']})"
+        if spec["ranked"]:  # an item without a price is not the cheapest one
+            where += f"{' AND' if where else ' WHERE'} {fact['price']} IS NOT NULL"
         if spec["sort"] == "margin":
             if not fact.get("cost"):
                 return None
@@ -2045,8 +2153,31 @@ class MetricQueryEngine:
                f" GROUP BY {group} ORDER BY {order} {'ASC' if spec['low'] else 'DESC'}")
         return {"sql": format_limit_query(sql, spec["top_n"] or 50, src.dialect), "columns": [c[:3] for c in cols], "item_level": False}
 
+    def _visits(self) -> Optional[Tuple[str, str, str]]:
+        """(table, the column that counts visits, the one that counts purchases) when the data is the log of a web shop."""
+        table = next((t["name"] for t in self.db.imported_tables if t["kind"] == "activity"), "")
+        looks = [c for c in self._source._cols.get(table, []) if c in ("المشاهدات", "النقرات", "الإضافات_للسلة")]
+        return (table, looks[0], "مرات_الشراء") if looks and "مرات_الشراء" in self._source._cols[table] else None
+
+    def _compile_never_bought(self, fact, spec, visits: Tuple[str, str, str]) -> Optional[Dict[str, Any]]:
+        """Items that visitors looked at and nobody bought, the most looked at first."""
+        src, (table, looks, bought) = self._source, visits
+        where, name = self._where(fact, spec, None, set()), fact["fields"]["product"][0]
+        if where is None or len(spec["periods"]) > 1:
+            return None
+        for p in spec["periods"]:
+            where += f"{' AND' if where else ' WHERE'} i.{src.q('التاريخ')} >= '{p['start']}' AND i.{src.q('التاريخ')} < '{p['end']}'"
+        shown = [c for c in (looks, "الإضافات_للسلة") if c in src._cols[table]]
+        sums = ", ".join(f"SUM(i.{src.q(c)}) AS {src.q(c)}" for c in dict.fromkeys(shown))
+        sql = (f"SELECT {name} AS {src.q('product_name')}, {sums}, COUNT(*) OVER () AS {src.q('كل_العدد')} FROM {src.q(table)} i{where} GROUP BY {name} "
+               f"HAVING SUM(i.{src.q(bought)}) = 0 ORDER BY SUM(i.{src.q(looks)}) DESC")
+        return {"sql": format_limit_query(sql, spec["top_n"] or 200, src.dialect), "item_level": False, "never_bought": looks,
+                "columns": [("product_name", "الصنف", "text")] + [(c, c.replace("_", " "), "count") for c in dict.fromkeys(shown)]}
+
     def _compile_unsold(self, fact, spec) -> Optional[Dict[str, Any]]:
-        src = self._source
+        src, visits = self._source, self._visits()
+        if visits and spec["dim"] in ("", "product"):
+            return self._compile_never_bought(fact, spec, visits)
         if not src.sales.get("sold_key") or not src.sales.get("date") or not self._max_date or ("stock" not in fact["measures"] and not self.db.is_sales_only()):
             return None
         if not spec["periods"]:
@@ -2084,6 +2215,29 @@ class MetricQueryEngine:
         return {"sql": sql, "item_level": False,
                 "columns": [("product_name", "الصنف", "text"), ("المخزون_الحالي", "المخزون الحالي", "count")]}
 
+    def _compile_stopped(self, spec) -> Optional[Dict[str, Any]]:
+        """One table of sales is all there is: the items that sold at other times and not in this period."""
+        src, sales = self._source, self._source.sales
+        if not spec["periods"]:
+            end = self._max_date + timedelta(days=1)
+            spec["periods"] = [_Period(end - timedelta(days=30), end, "آخر 30 يوم")]
+        if len(spec["periods"]) != 1 or spec["dim"] not in ("", "product") or "product" not in sales["fields"] or "revenue" not in sales["item_measures"]:
+            return None
+        total, alias = sales["item_measures"]["revenue"]
+        needed: Set[str] = {sales["fields"]["product"][1], alias} - {""}
+        where = self._where(sales, {"filters": spec["filters"]}, None, needed)
+        if where is None:
+            return None
+        name, d, p = sales["fields"]["product"][0], sales["date"], spec["periods"][0]
+        last = f"substr(MAX({d}), 1, 10)" if src.dialect == "sqlite" else f"MAX({d})"
+        if getattr(self.db, "_summaries", None):
+            last = f"MAX(substr({d}, 1, 7))"  # the months of a very large table are ready, its days are not
+        sql = (f"SELECT {name} AS {src.q('product_name')}, {last} AS {src.q('آخر_بيع')}, {total} AS {src.q('إجمالي_المبيعات')} FROM {sales['base']}{self._joins(sales, needed)}"
+               f"{where}{' AND' if where else ' WHERE'} {name} IS NOT NULL GROUP BY {name}"
+               f" HAVING SUM(CASE WHEN {d} >= '{p['start']}' AND {d} < '{p['end']}' THEN 1 ELSE 0 END) = 0 ORDER BY {src.q('إجمالي_المبيعات')} DESC")
+        return {"sql": sql, "item_level": False, "columns": [("product_name", "الصنف", "text"), ("آخر_بيع", "آخر بيع", "text"),
+                                                             ("إجمالي_المبيعات", "القطع المباعة منه" if src.in_units else "إجمالي مبيعاته", "count" if src.in_units else "money")]}
+
     def _compile_invoices(self, fact, spec) -> Optional[Dict[str, Any]]:
         src, needed = self._source, set()
         if not fact.get("invoice") or not fact.get("date") or len(spec["periods"]) > 1 or (fact is not src.sales and fact is not src.invoices):
@@ -2114,6 +2268,11 @@ class MetricQueryEngine:
     def answer(self, prompt: str, last: Optional[Dict[str, Any]] = None, currency: str = "") -> Optional[Dict[str, Any]]:
         """Return sql/columns/rows/summary for the question, or None when it is not fully understood."""
         try:
+            self._look_up_names(prompt)
+            if self._visits() and VISIT_QUESTION.search(normalize_arabic(prompt).lower()) and not UNSOLD_PATTERN.search(normalize_arabic(prompt)):
+                return None  # the sales know nothing about visits
+            if returned := self._returns(prompt):
+                return returned
             spec = self.parse(prompt, last)
             plan = self._compile(spec) if spec else None
             if not plan:
@@ -2126,6 +2285,7 @@ class MetricQueryEngine:
                 whole = sum(float(r[plan["main"]] or 0) for r in rows)
                 rows = [{**r, "النسبة": float(r[plan["main"]] or 0) * 100 / whole if whole else None} for r in rows]
                 plan["columns"].append(("النسبة", "النسبة %", "count"))
+            plan["total"] = rows[0].get("كل_العدد", len(rows)) if rows else 0
             rows = [self._clean_row(r, plan["columns"]) for r in rows]
             if "product" in spec["filters"] and {"category", "brand", "dept"} & set(spec["filters"]) and not spec["dim"] and (
                     not rows or not any(v for v in rows[0].values())):
@@ -2144,6 +2304,30 @@ class MetricQueryEngine:
         except Exception as e:
             print(f"[StoreAI] metric engine note: {type(e).__name__}: {e}")
             return None
+
+    def _returns(self, prompt: str) -> Optional[Dict[str, Any]]:
+        """"كم المرتجعات؟": the rows whose quantity is below zero, when the data writes returns that way."""
+        text = " ".join(_tokens(prompt))
+        src = self._source if RETURNS.search(text) and self._load() else None
+        units = src and src.sales.get("date") and src.sales["item_measures"].get("revenue" if src.in_units else "units")
+        if not units:
+            return None
+        text, periods = self._take_periods(RETURNS.sub(" ", text))
+        if len(periods) > 1 or any(not set(_forms(w)) & (STOPWORDS | COUNT_WORDS | {"قطعه", "قطع", "صار", "صارت"}) for w in text.split()):
+            return None
+        qty, d = units[0][4:-1], src.sales["date"]
+        when = f" AND {d} >= '{periods[0]['start']}' AND {d} < '{periods[0]['end']}'" if periods else ""
+        sql = (f"SELECT -SUM({qty}) AS {src.q('القطع_المرتجعة')}, COUNT(*) AS {src.q('عدد_المرات')} FROM {src.sales['base']}"
+               f"{self._joins(src.sales, {units[1]} if units[1] else set())} WHERE {qty} < 0{when}")
+        _, rows, error = self.db.execute_query(sql)
+        if error or not rows or not rows[0]["عدد_المرات"]:
+            return None
+        columns = [("القطع_المرتجعة", "القطع المرتجعة", "count"), ("عدد_المرات", "عدد المرات", "count")]
+        spec = {"metric": "returns", "sort": "returns", "dim": "", "filters": {}, "periods": periods, "ranked": False, "low": False, "top_n": 0, "trend": 0, "from_sales": True}
+        row = self._clean_row(rows[0], columns)
+        where = self._where_text(spec)
+        return {"spec": spec, "sql": sql, "columns": columns, "rows": [row], "empty": False, "main": "القطع_المرتجعة", "scenario": "custom_dynamic", "cards": [],
+                "title": f"المرتجعات{where}", "summary": f"القطع المرتجعة{where}: {row['القطع_المرتجعة']:,}، على {row['عدد_المرات']:,} مرة (السطور اللي كميتها بالسالب)."}
 
     @staticmethod
     def _clean_row(row: Dict[str, Any], columns: List[Tuple[str, str, str]]) -> Dict[str, Any]:
@@ -2188,6 +2372,9 @@ class MetricQueryEngine:
             if field == "hour" and len(values) > 1:
                 parts.append(f"الساعة من {values[0]}:00 إلى {int(values[-1]) + 1:02d}:00")
                 continue
+            if field == "promo":
+                parts.append("العروض" if str(values[0]).lower() in YES else "المبيعات اللي بدون عروض")
+                continue
             shown = "، ".join(values[:3]) + (f" و{len(values) - 3} غيرها" if len(values) > 3 else "")
             label = "" if field == "branch" and values[0].startswith("فرع") else DIM_LABELS[field] + " "
             parts.append(f"{label}{shown}")
@@ -2206,7 +2393,7 @@ class MetricQueryEngine:
             special["names"] = self._names_label(spec["field"])
         if spec["metric"] == "limit":
             special["limit"] = f"{self._limit_label(spec['entity'])} {self._limit_text(spec)}"
-        name = special.get(spec["metric"]) or MEASURES[spec["metric"]][0]
+        name = special.get(spec["metric"]) or (self._measure_label(spec["metric"], False) if self._source.in_units else MEASURES[spec["metric"]][0])
         if spec["dim"]:
             name += f" حسب {DIM_LABELS[spec['dim']]}"
         scope = " | ".join(x for x in (
@@ -2260,6 +2447,12 @@ class MetricQueryEngine:
             return f"كل الأصناف{which or ' التي عليها مخزون'} انباع منها شيء{self._where_text(spec)}."
         return f"لا توجد سجلات{self._where_text(spec)}.{extra}"
 
+    @staticmethod
+    def _spoken(value: Any, dim: str) -> Any:
+        """"فرع 44": a name that is only a number says nothing without its kind."""
+        kind = {"branch": "فرع", "product": "صنف", "category": "تصنيف", "dept": "قسم", "employee": "موظف"}.get(dim)
+        return f"{kind} {value}" if kind and str(value).isdigit() else value
+
     def _summary(self, spec, plan, rows, currency) -> str:
         fmt = lambda v, k: self.format_value(v, k, currency)  # noqa: E731
         if spec["metric"] == "attribute":
@@ -2278,8 +2471,11 @@ class MetricQueryEngine:
                 word = ("أقل" if spec["low"] else "أعلى") + (" هامش ربح" if spec["sort"] == "margin" else " سعر")
                 return f"{word}{where}: {first['product_name']} ({fmt(first[key], 'money')}). يليه {rows[1]['product_name']} ({fmt(rows[1][key], 'money')})."
             return f"عدد الأصناف المطابقة: {len(rows)}، مرتبة من الأعلى سعراً إلى الأقل."
+        if plan.get("never_bought"):
+            looks = plan["never_bought"]
+            return f"عدد الأصناف اللي انشافت وما انباع منها إشي{where}: {plan['total']:,}. أكثر صنف منها: {first['product_name']} ({looks.replace('_', ' ')}: {first[looks]:,})."
         if spec["metric"] == "unsold" and "آخر_بيع" in first:
-            return f"عدد الأصناف اللي كانت تنباع وما انباعت{where}: {len(rows)}، أهمها: {first['product_name']} (آخر بيع {str(first['آخر_بيع'])[:10]})."
+            return f"عدد الأصناف اللي كانت تنباع وما انباعت{where}: {len(rows):,}، أهمها: {self._spoken(first['product_name'], 'product')} (آخر بيع {str(first['آخر_بيع'])[:10]})."
         if spec["metric"] == "unsold":
             return f"عدد الأصناف التي عليها مخزون ولم تُبع{where}: {len(rows)}، أعلاها مخزوناً: {first['product_name']} ({first['المخزون_الحالي']:,} قطعة)."
         if spec["metric"] == "invoice_list" and not spec["ranked"]:
@@ -2294,12 +2490,13 @@ class MetricQueryEngine:
             return f"{word} فاتورة{where}: رقم {first[cols[0][0]]} بتاريخ {first[cols[1][0]]} بقيمة {fmt(first[cols[-1][0]], 'money')}."
         if plan.get("trend_table"):
             old, new = (sum(r[c] or 0 for r in rows) for c in ("الفترة_السابقة", "الفترة_الحالية"))
+            named = lambda v: self._spoken(v, spec["dim"])  # noqa: E731
             worst = rows[0] if new < old else rows[-1]
             prev, cur = spec["periods"]
             change = f"{abs(new - old) / old * 100:,.1f}%" if old else "-"
             direction = "انخفضت" if new < old else "ارتفعت"
             return (f"{direction} المبيعات {change}: من {fmt(old, 'money')} خلال {prev.text} إلى {fmt(new, 'money')} خلال {cur.text}. "
-                    f"أكبر تأثير من {worst[cols[0][0]]} بفرق {fmt(worst['الفرق'], 'money')}. "
+                    f"أكبر تأثير من {named(worst[cols[0][0]])} بفرق {fmt(worst['الفرق'], 'money')}. "
                     f"{self._starts_late(prev)}هذه مقارنة أرقام تبيّن أين حصل التغيّر، أما السبب فيحتاج مراجعتك.")
         partial = ""
         if self._max_date and any(p["end"] > self._max_date + timedelta(days=1) for p in spec["periods"]):
@@ -2328,7 +2525,7 @@ class MetricQueryEngine:
             return self._empty_text(spec)
         top = ordered[0]
         word = "الأقل" if spec["low"] else "الأعلى"
-        person = lambda row: f"{row[dim_alias]} - زبون رقم {row['رقم_الزبون']}" if row.get("رقم_الزبون") and row[dim_alias] in self._shared_names() else row[dim_alias]  # noqa: E731
+        person = lambda row: f"{row[dim_alias]} - زبون رقم {row['رقم_الزبون']}" if row.get("رقم_الزبون") and row[dim_alias] in self._shared_names() else self._spoken(row[dim_alias], spec["dim"])  # noqa: E731
         text = f"{word} في {main_label}{where}: {person(top)} ({fmt(top[main_alias], main_kind)})."
         if len(ordered) > 1:
             text += f" يليه {person(ordered[1])} ({fmt(ordered[1][main_alias], main_kind)})."
