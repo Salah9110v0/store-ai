@@ -1,14 +1,13 @@
 from typing import TYPE_CHECKING
 
 from backend.commercial.branding import BrandingManager
-from backend.commercial.security import LicenseManager, PrivacyPinManager
+from backend.commercial.security import PrivacyPinManager
 
 if TYPE_CHECKING:
     from backend.commercial.analytics import CommercialAnalytics
 
 __all__ = [
     "BrandingManager",
-    "LicenseManager",
     "PrivacyPinManager",
     "CommercialAnalytics",
 ]

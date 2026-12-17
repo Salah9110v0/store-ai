@@ -19,7 +19,6 @@ from backend.ui_language import UiSettings, in_ui_language, ui_english
 from backend.app_paths import get_app_root, configure_utf8_streams
 from backend.commercial import (
     BrandingManager,
-    LicenseManager,
     PrivacyPinManager,
     CommercialAnalytics,
 )
@@ -46,7 +45,6 @@ class StoreAPIBridge:
         self.ai.analyst.reasons.hidden = lambda name: self.privacy.is_locked() and self.privacy.is_sensitive_column(name)
         self.sm = ChatSessionManager()
         self.branding = BrandingManager()
-        self.license = LicenseManager()
         self.privacy = PrivacyPinManager()
         self.commercial = CommercialAnalytics()
         from backend.ai.owner_answers import OwnerAnswers
@@ -181,7 +179,6 @@ class StoreAPIBridge:
                 "branding": brand,
                 "period_comparison": comparison,
                 "privacy": self.privacy.get_status(),
-                "license": self.license.get_status(),
                 "raw": profile
             }
         except Exception as e:
@@ -333,23 +330,6 @@ class StoreAPIBridge:
         # التحقق من الجلسة
         if not session_id or not self.sm.get_session(session_id):
             session_id = self.sm.active_session_id or self.sm.create_new_session("محادثة جديدة")
-
-        lic = self.license.get_status()
-        if not lic.get("is_active", True):
-            return {
-                "title": "انتهت الفترة التجريبية للنظام",
-                "prompt": p,
-                "scenario": "license_required",
-                "metrics": [{"label": "بصمة الجهاز (HWID)", "value": lic.get("hwid", "")}],
-                "table_headers": [],
-                "table_rows": [],
-                "deep_analysis": "يرجى تفعيل النسخة التجارية من لوحة الإعدادات للمتابعة.",
-                "recommendations": [f"زود المزود ببصمة الجهاز ({lic.get('hwid', '')}) للحصول على مفتاح التفعيل."],
-                "sql_query": "",
-                "sql": "",
-                "row_count": 0,
-                "data": [],
-            }
 
         # 1. تسجيل رسالة المستخدم
         self.sm.add_message(session_id, sender="user", text=p)
@@ -1287,7 +1267,7 @@ class StoreAPIBridge:
             return []
 
     # ==========================
-    # 11. المزايا التجارية (الهوية، التدقيق، طلبات الشراء، التقرير التنفيذي، الترخيص والخصوصية)
+    # 11. الهوية، التدقيق، طلبات الشراء، التقرير التنفيذي، وخصوصية المدير
     # ==========================
     def get_branding(self) -> Dict[str, Any]:
         return self.branding.get_branding()
@@ -1528,13 +1508,7 @@ class StoreAPIBridge:
         except Exception as e:
             return {"success": False, "error": f"فشل إنشاء التقرير التنفيذي: {str(e)}"}
 
-    # التراخيص وخصوصية المدير
-    def get_license_status(self) -> Dict[str, Any]:
-        return self.license.get_status()
-
-    def activate_license(self, license_key: str, customer_name: str = "") -> Dict[str, Any]:
-        return self.license.activate(license_key, customer_name=customer_name)
-
+    # خصوصية المدير
     def get_privacy_status(self) -> Dict[str, Any]:
         return self.privacy.get_status()
 

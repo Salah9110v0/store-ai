@@ -71,9 +71,7 @@ EXACT = {
     "هذا الرسم بيعتمد على التكلفة أو الأرباح، وهي مخفية بوضع الموظف. افتح وضع المدير برمز الـ PIN.": "This chart uses cost or profit, which are hidden. Unlock with the manager PIN.",
     # name and logo
     "تم حفظ هوية الشركة والشعار بنجاح.": "Name and logo saved.", "ملف الشعار المحدد غير موجود.": "The logo file was not found.", "صيغة الشعار غير مدعومة. يرجى اختيار صورة PNG أو JPG.": "Choose a PNG or JPG image for the logo.",
-    # licence and lock
-    "نسخة تطوير بدون تفعيل": "Development copy, no licence needed", "انتهت الفترة التجريبية": "The trial period has ended",
-    "صيغة مفتاح التفعيل غير صحيحة (المتوقع: STAI-PLAN-XXXX-XXXX-XXXX-XXXX).": "The key should look like this: STAI-PLAN-XXXX-XXXX-XXXX-XXXX.", "مفتاح التفعيل غير مطابق لبصمة هذا الجهاز أو غير صالح.": "This key does not belong to this computer.",
+    # the manager's lock
     "وضع الموظف (التكلفة مخفية)": "Locked: cost and profit are hidden", "وضع المدير مفتوح": "Unlocked: cost and profit are visible", "القفل غير مفعل": "No PIN set",
     "يجب أن يتكون رمز PIN من 4 إلى 8 أرقام فقط.": "The PIN must be 4 to 8 digits.", "رمز PIN الحالي غير صحيح.": "The current PIN is not correct.", "تم تفعيل رمز حماية بيانات التكلفة والربحية بنجاح.": "PIN saved. Cost and profit can now be locked.",
     "رمز PIN غير صحيح.": "This PIN is not correct.", "تم فتح وضع المدير لعرض التكاليف والأرباح.": "Unlocked. Cost and profit are visible.", "تم قفل بيانات التكلفة وهوامش الربح.": "Locked. Cost and profit are hidden.",
@@ -107,7 +105,6 @@ PATTERNS = [(re.compile(p), e) for p, e in [
     (r"الأعلى (.*?): (\S+)\.(?: وبعده (.*?): ([\d,.]+?)(?:، يعني الأول أعلى بـ(\S+) \((\S+)%\))?\.)?",
      lambda m: f"Highest is {isolated(m[1])}: {m[2]}." + (f" Next is {isolated(m[3])}: {m[4]}" + (f", so the first is {m[5]} higher ({m[6]}%)." if m[5] else ".") if m[3] else "")),
     (r"تعذر استخراج بيانات الرسم: لا توجد نتائج مطابقة", "No matching data for this chart."), (r"تعذر استخراج بيانات الرسم: (.*)", r"The chart could not be drawn: \1"),
-    (r"مرخص \((.*)\)", r"Licensed (\1)"), (r"نسخة تجريبية \((\d+) يوم متبقي\)", r"Trial copy (\1 days left)"), (r"تم تفعيل النسخة التجارية بنجاح \((.*)\)\.", r"Licence activated (\1)."),
     (r"الملف المحلي غير موجود: (.*)|ملف قاعدة البيانات غير موجود: (.*)", lambda m: f"The file was not found: {m[1] or m[2]}"),
     (r"تم تحميل ملف الـ (\S+) وتحويله لقاعدة بيانات نشطة بنجاح\.", r"The \1 file was loaded."), (r"تم الاتصال بنجاح بخادم (\S+) على (.*)\.", r"Connected to \1 on \2."),
     (rf"فشل الاتصال بمصدر البيانات: {_P}", r"The data source could not be connected: \1"), (rf"فشل اختبار الاتصال: {_P}", r"The connection test failed: \1"), (r"ما قدرت أوصل لقاعدة البيانات: (.*)", r"The database could not be reached: \1"),

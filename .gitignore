@@ -18,7 +18,7 @@ models/*.gguf
 *_temp_*.db
 store_cache_*.db
 
-# Local runtime state (settings, chats, license, PIN, branding)
+# Local runtime state (settings, chats, PIN, branding)
 config.json
 data/*.json
 data/custom_brand_logo.*
@@ -28,6 +28,3 @@ data/archive/
 data/steam-games.csv
 models/
 
-# Rust build output and recorder scratch files
-**/target/
-.rust-anything/

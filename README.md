@@ -1,159 +1,161 @@
-# نظام إدارة المتاجر الذكي — مساعد المدير (Store AI)
+# Store AI
 
-تطبيق سطح مكتب عربي متكامل لتحليل بيانات المتاجر ونقاط البيع وإدارة المخزون بالذكاء الاصطناعي **محلياً بالكامل (100% Offline / On-Premise)** دون إرسال بيانات المنشأة إلى أي خادم خارجي.
+An offline assistant for shop owners. Connect your sales (an Excel file, a CSV, or the database of your cash-register
+program) and ask in your own words, in Arabic or English: *how much did I sell this week, what should I order,
+where am I losing money, how much discount on slow stock*. Every number is worked out from your own data, on your
+own computer. Nothing is sent anywhere.
 
-صُمم التطبيق بواجهة عصرية داكنة عبر `PyWebView` (محرك WebView2) مع خطوط `Cairo` ومكتبة `Chart.js` مدمجة محلياً، ويعتمد على نموذج **Qwen 3 (4B)** عبر `llama-cpp-python` مع كشف وتسريع تلقائي لكروت الشاشة **NVIDIA GPU (Vulkan)** والارتداد التلقائي للمعالج (`CPU`).
+[العربي بالأسفل](#بالعربي)
 
----
+- **Answers you can check.** The common questions of a shop are answered by code, not guessed by the model, and each
+  answer shows the SQL it came from. When a question names something your data does not have, it says so.
+- **A summary of the day** when you open it: yesterday against the same day last week, the month so far, the best
+  sellers, what runs out this week, and the stock that stopped selling.
+- **Restocking**: how many days each item lasts at its selling pace, per branch, and a purchase order as Excel or PDF.
+- **Smart audit**: items sold at or below cost, money frozen in stock that does not move, a sudden drop in sales.
+- **Charts and reports**: monthly sales, best sellers, categories, a one-click executive PDF in Arabic (right to left).
+- **Any shop's data**: it reads files and databases whatever their column names, in Arabic or English, and never
+  writes to your database. SQL Server, PostgreSQL, MySQL and SQLite are supported.
+- **A manager's PIN** hides cost and profit from whoever else uses the computer.
+- **Big data**: tested on a made-up supermarket of 2.57 million sold rows, where every answer matched SQL written
+  by hand and the summary of the day takes a few seconds.
 
-## أبرز المزايا
+## Run it
 
-### 1. التحليل الذكي والاستعلامات العربية (AI Executive Assistant)
-- فهم الأسئلة الإدارية باللهجة العربية والفصحى وتحويلها إلى استعلامات `SQL` آمنة للقراءة فقط (`SELECT` / `WITH` عبر حارس `validate_read_only_sql`).
-- تكيّف تلقائي مع بنية أي جدول أو قاعدة بيانات (متاجر التجزئة، الإلكترونيات، الملابس، أو أي جدول Excel/SQL عام) واقتراح أسئلة ذكية مطابقة للأعمدة الفعلية.
-- **أي شركة، مش بس المحلات:** عند ربط بيانات عيادة أو شركة توصيل أو مدرسة، يتعلّم `backend/ai/table_query.py` أسماء الجداول والأعمدة والقيم ويجاوب منها بدون نموذج لغة: عدد، مجموع، متوسط، الأعلى والأقل، تقسيم حسب عمود أو شهر، نسبة، ومقارنة. الأسئلة العربية تطابق البيانات الإنجليزية والعكس عبر `backend/lexicon.py`.
-- **عربي وإنجليزي:** زر اللغة بأسفل القائمة يقلب الواجهة كلها (النصوص والاتجاه والمؤشرات والتنبيهات والملفات المصدّرة). نصوص الواجهة في `web_ui/js/i18n.js`، ونصوص البرنامج تُترجم عند خروجها من الجسر في `backend/ui_language.py`. جواب المحادثة يتبع لغة السؤال، وبيانات المستخدم لا تُترجم.
-- **لا تخمين:** إذا كان في السؤال كلمة غير موجودة بالبيانات يقول البرنامج إنه لا يعرف. واستعلام النموذج يُرفض إذا صفّى على قيمة غير مخزّنة أو على شرط لم يذكره السؤال.
-- حفظ وإدارة جلسات المحادثة السابقة وتصدير أي جدول تقرير إلى **Excel (`.xlsx`)** أو **PDF عربي (`RTL`)** عبر `fpdf2` و`uharfbuzz`.
+Developed and tested on **Windows 10/11** with Python 3.11 or newer. The window uses Microsoft Edge WebView2, which
+Windows already has.
 
-### 2. لوحة الرسوم البيانية ومقارنة الفترات (AI Chart Studio)
-- رسوم بيانية تلقائية لمسار المبيعات الدوري، أعلى الأصناف طلباً، وتوزيع الإيرادات حسب الأقسام.
-- **مختبر الرسوم المخصصة:** اطلب أي مقارنة أو رسم مخصص باللغة العربية ليولّد المخطط والملخص التحليلي فوراً، مع حفظ أي رسم كصورة **PNG عالية الدقة** تحمل العلامة المائية الخاصة بالعميل.
-- **مقارنة الأداء الدوري (Period-over-Period):** مقارنة تلقائية للإيرادات وعدد الحركات في **آخر 7 أيام** مقابل الأسبوع السابق، و**آخر 30 يوماً** مقابل الفترة السابقة.
-
-### 3. رادار التدقيق الذكي والإنذارات المالية (Smart Audit Radar)
-- فحص تلقائي لاكتشاف:
-  - **التسعير الخاسر أو بلا هامش ربح:** الأصناف التي يكون فيها `selling_price <= cost_price`.
-  - **البضاعة الراكدة وتجميد رأس المال:** الأصناف المتوفرة في المخزون دون حركة سحب حديثة مع حساب قيمة رأس المال المجمّد.
-  - **التراجع الحاد في المبيعات:** تنبيه تلقائي عند انخفاض الإيرادات الأسبوعية بنسبة ملحوظة.
-- إمكانية إرسال أي تنبيه مباشرة إلى شات المدير الذكي لتحليل الأسباب واقتراح حلول.
-
-### 4. كشف النواقص التنبؤي وأوامر شراء الموردين (Reorder PO Generator)
-- حساب معدل السحب اليومي الفعلي وعدد الأيام التقديرية المتبقية قبل نفاد كل صنف.
-- تحديد مدة تغطية الشراء (`7` / `14` / `30` / `60` يوماً) لتوليد **كميات الطلب المقترحة والتكلفة التقديرية** تلقائياً.
-- تصدير **أمر شراء موردين** جاهز بصيغتي **Excel** و**PDF عربي**.
-
-### 5. التقرير التنفيذي الدوري بضغطة زر
-- إنشاء مستند **PDF تنفيذي موحّد** (`التقرير التنفيذي الدوري الشامل`) يضم: ملخص المؤشرات، مقارنة الفترات، أعلى الأصناف حركةً، أهم تنبيهات رادار التدقيق، وأولويات إعادة التوريد.
-
-### 6. الجاهزية التجارية: الهوية، التراخيص، وخصوصية المدير
-- **الهوية التجارية للعميل (White-Label Branding):** تخصيص اسم الشركة، الوصف الفرعي، شعار المؤسسة (`PNG`/`JPG`/`WEBP`/`BMP`)، والعلامة المائية على الصور وتقارير PDF.
-- **الترخيص الأوفلاين (`HWID`)** (موقوف حالياً أثناء التطوير، يرجع بجعل `LICENSE_REQUIRED = True` في `backend/commercial/security.py`)**:** فترة تجريبية افتراضية (`14` يوماً)، وبصمة جهاز حتمية مع تفعيل أوفلاين بمفاتيح موقّعة `HMAC-SHA256` (`STAI-PLAN-XXXX-XXXX-XXXX-XXXX`).
-- **وضع خصوصية المدير (`PIN`):** تعيين رمز حماية (`4`–`8` أرقام، مشفر بـ `PBKDF2-HMAC-SHA256`) لإخفاء حقول التكلفة والأرباح ورأس المال المجمّد عن الموظفين (`••••`) في النواقص ومستعرض الجداول والتصدير والتقارير.
-- **نواة تشفير مجمّعة بلغة Rust (`PyO3`):** منطق التحقق من التراخيص، بصمة الجهاز، و`PIN` مبني في إضافة ثنائية مجمّعة (`_native.pyd`) ومطابق لبايثون بالكامل عبر `rust-anything`.
-
-### 7. مصادر البيانات المدعومة وقوالب POS السريعة
-- **قراءة ملفات أي برنامج:** عند ربط Excel أو CSV ينظف `backend/table_importer.py` الملف ويتعرّف على الأعمدة مهما كانت أسماؤها (عربي أو إنجليزي): يتجاوز عنوان التقرير وسطور المجاميع، ويقرأ الأرقام العربية والتواريخ بصيغة يوم/شهر/سنة، ويجمع صفحات الأشهر، ويطرح المرتجعات. تظهر النتيجة في الإعدادات تحت "كيف فهم البرنامج بياناتك؟" ويمكن تصحيح معنى أي عمود منها.
-- **ملفات محلية:** Excel (`.xlsx`)، CSV (`.csv`)، SQLite (`.db` / `.sqlite` / `.sqlite3`) مع مراقبة التعديلات الحية.
-- **فهم قاعدة بيانات أي برنامج:** يكتشف `backend/database_mapper.py` المبيعات والأصناف والروابط بين الجداول من الأسماء (كاملة أو مختصرة) ومن القيم نفسها، ثم يعمل على نسخة محلية بأسماء مفهومة تتحدث تلقائياً عند تغيّر المصدر. لا يكتب البرنامج أي شيء في قاعدة بياناتك.
-- **خوادم قواعد البيانات:** Microsoft SQL Server / `SQLEXPRESS`، PostgreSQL، وMySQL / MariaDB.
-- **قوالب اتصال سريعة:** تعبئة فورية لإعدادات `SQLEXPRESS محلي`، `سيرفر نقاط بيع (LAN)`، `PostgreSQL`، و`MySQL`، مع زر **اختبار الاتصال أولاً** قبل تعديل الإعدادات النشطة، وخيار تحميل المتجر النموذجي (`demo_store.xlsx`).
-
----
-
-## اختصارات لوحة المفاتيح الافتراضية
-
-| الاختصار | الوظيفة |
-| :--- | :--- |
-| `Ctrl + K` | التركيز على شات المدير الذكي |
-| `Ctrl + 2` | فتح تبويب الرسوم البيانية والتحليل |
-| `Ctrl + 3` | فتح كشف النواقص وإعادة التوريد |
-| `Ctrl + Shift + R` | تحديث ومزامنة البيانات والمؤشرات |
-| `Ctrl + N` | بدء جلسة محادثة جديدة |
-| `Ctrl + ,` | فتح لوحة الإعدادات وفحص النظام |
-
-*(يمكن تعديل أو تعطيل جميع الاختصارات من داخل لوحة الإعدادات).*
-
----
-
-## هيكلية المشروع
-
-```text
-app(AI)/
-├── backend/
-│   ├── ai/                         # محرك الذكاء الاصطناعي المفكك
-│   │   ├── llm_runtime.py          # تحميل GGUF (llama-cpp-python) + كشف NVIDIA GPU/Vulkan + Ollama
-│   │   ├── intent_analyzer.py      # تحليل نية السؤال وتطبيع النص العربي
-│   │   ├── schema_profiler.py      # استكشاف الجداول والأعمدة والعملة وتحديث الكاش
-│   │   ├── metric_query.py         # أجوبة المحلات المحسوبة (مبيعات، أرباح، مخزون) بدون النموذج
-│   │   ├── owner_answers.py        # أسئلة صاحب المحل اليومية: ملخص اليوم، شو أطلب، وين بخسر، خصم الراكد، والتوقع
-│   │   ├── table_query.py          # أجوبة أي جدول لأي شركة بدون النموذج
-│   │   ├── translations.py         # كلمات عربية لأسماء لا يعرفها القاموس، يعطيها النموذج مرة واحدة
-│   │   ├── sql_builder.py          # بناء وتصحيح استعلامات SQL المحمية
-│   │   ├── chart_advisor.py        # اقتراحات وتوليد الرسوم المخصصة بالذكاء الاصطناعي
-│   │   └── report_formatter.py     # تنسيق بطاقات التقارير والملخصات والتحليلات
-│   ├── commercial/                 # المزايا التجارية والأمنية
-│   │   ├── analytics.py            # رادار التدقيق، مقارنة الفترات، أوامر الشراء، والتقرير التنفيذي
-│   │   ├── branding.py             # تخصيص الهوية التجارية والشعار والعلامة المائية
-│   │   ├── security.py             # مدير التراخيص الأوفلاين وقفل خصوصية المدير (PIN)
-│   │   ├── crypto_core.py          # المرجع التشفيري النقي لاختبارات التطابق
-│   │   ├── crypto_core_rs/         # الإضافة الثنائية المجمّعة بلغة Rust (_native.pyd)
-│   │   └── rust/crypto_core_rs/    # كود مشروع Rust (PyO3 crate + ملفات diff/gate)
-│   ├── ai_engine.py                # الواجهة الموحدة (Facade) لمحرك الذكاء الاصطناعي
-│   ├── api_bridge.py               # جسر Python <-> JavaScript (PyWebView) وتصدير Excel/PDF/PNG
-│   ├── app_paths.py                # مسارات بيانات المستخدم (%LOCALAPPDATA%\StoreAI) وتهيئة UTF-8
-│   ├── table_importer.py           # تنظيف ملفات Excel/CSV وتوحيد أسماء الأعمدة
-│   ├── database_mapper.py          # فهم قاعدة بيانات أي برنامج ونسخها بأسماء مفهومة
-│   ├── lexicon.py                  # قاموس عربي/إنجليزي لكلمات الأعمال
-│   ├── data_connector.py           # موصل البيانات المتعدد + كشف النواقص ومعدل النفاد
-│   └── session_manager.py          # إدارة جلسات المحادثة وتقليم البيانات المحفوظة
-├── web_ui/                         # واجهة الويب المحلية 100% (HTML / CSS / JS / Cairo / Chart.js)
-├── scripts/
-│   ├── generate_license_key.py     # أداة المطور لتوليد مفاتيح التفعيل بحسب HWID العميل
-│   └── make_test_store.py          # بيانات سوبرماركت وهمية بالحجم اللي بدك (لحد ملايين الأسطر) لاختبار الدقة والسرعة
-├── data/                           # بيانات نموذجية (demo_store.xlsx وقواعد اختبارية)
-├── models/                         # ملف نموذج اللغة المحلي (qwen3-4b.gguf)
-├── tests/                          # اختبارات pytest الشاملة
-├── main.py                         # نقطة تشغيل التطبيق الرسومية
-├── run_app.bat                     # تشغيل سريع على ويندوز
-├── requirements.txt                # متطلبات حزم بايثون
-├── StoreAI.spec                    # إعدادات التجميد عبر PyInstaller
-└── installer.iss                   # إعدادات بناء المثبّت الأوفلاين عبر Inno Setup 6
+```powershell
+git clone <this repository>
+cd <the cloned folder>
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
 ```
 
----
+The language model is not in the repository (2.5 GB). Download
+[Qwen3-4B-GGUF](https://huggingface.co/Qwen/Qwen3-4B-GGUF) into `models/`:
 
-## التشغيل والتطوير
-
-### 1. تثبيت المتطلبات وتشغيل التطبيق من المصدر
 ```powershell
-pip install -r requirements.txt
+pip install -U huggingface_hub
+hf download Qwen/Qwen3-4B-GGUF Qwen3-4B-Q4_K_M.gguf --local-dir models
+```
+
+Then start it:
+
+```powershell
 python main.py
 ```
-أو عبر النقر على `run_app.bat`.
 
-### 2. إعدادات تسريع كرت الشاشة (اختياري)
-- يكتشف النظام تلقائياً كروت **NVIDIA** عبر `nvidia-smi` ويفعّل تفريغ الطبقات على كرت الشاشة عند توفر دعم `llama.cpp` GPU (مثل `Vulkan`) وذاكرة فيديو كافية (`>= 2600 MB` تفريغ كامل، `>= 1200 MB` تفريغ جزئي 18 طبقة)، أو يعمل على المعالج تلقائياً.
-- للتحكم اليدوي:
-  - `STORE_AI_GPU_LAYERS=0` لفرض التشغيل على المعالج (`CPU`).
-  - `STORE_AI_N_CTX=4096` لتعديل سعة السياق.
+Without the model the calculated answers, charts, restocking and reports all work; only free questions the code
+does not know need the model. With an NVIDIA card the model runs on it through Vulkan when `llama-cpp-python` was
+built with GPU support; `STORE_AI_GPU_LAYERS=0` forces the processor, `STORE_AI_N_CTX` sets the context size.
 
-### 3. تشغيل الاختبارات وفحص الجافاسكربت
+### Try it without your own data
+
+- In the settings, **Try sample data** loads `data/demo_store.xlsx`. `data/` also has a computer store
+  (`pc_store.db`) and a clothes shop (`fashion_store.xlsx`).
+- To test with a big database, make one of any size:
+  ```powershell
+  python scripts/make_test_store.py D:\data\store.db              # about 2.5 million sold rows
+  python scripts/make_test_store.py small.db --scale 0.05         # a quick small one
+  ```
+- No sales file of your own yet? **Save the template** under the file picker gives an Excel file with the columns
+  the program knows.
+
+## Tests
+
 ```powershell
+python -m pytest
 node --check web_ui/js/app.js
-python -m pytest -v
 ```
 
-### 4. توليد مفتاح تفعيل لعميل (للمطور)
-اطلب من العميل نسخ **بصمة الجهاز (`HWID`)** من تبويب الترخيص في لوحة الإعدادات، ثم نفّذ:
-```powershell
-python scripts/generate_license_key.py <HWID> PRO
-```
+The language model is switched off in the tests, so they give the same result every time.
 
----
-
-## بناء الحزمة والمثبّت الأوفلاين
-
-> تأكد قبل التجميد من أن ملف `config.json` فارغ القيم (بدون مسار قاعدة بيانات محلي) وعدم وجود بيانات جلسات أو تراخيص تجربة داخل مجلد `data/`.
+## Build the Windows installer
 
 ```powershell
 python -m PyInstaller --noconfirm StoreAI.spec
 "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
 ```
-ينتج المثبّت النهائي داخل `dist_installer\StoreAI_Offline_Installer.exe` مدمجاً معه ملف النموذج `models\qwen3-4b.gguf` ليعمل لدى العميل دون إنترنت.
+
+The installer takes the model from `models\qwen3-4b.gguf`, so rename the downloaded file to that name first. The
+installer in `dist_installer\` carries the model, so it works without the internet.
+
+## How it is built
+
+```text
+backend/
+  ai/
+    metric_query.py       answers about sales, profit and stock, worked out without the model
+    owner_answers.py      the summary of the day, what to order, money lost, discounts, forecasts
+    table_query.py        answers from any table of any business, without the model
+    sql_builder.py        the model's SQL, checked to be read-only and to filter only on what was asked
+    llm_runtime.py        the local GGUF model (llama-cpp-python), on the graphics card when there is one
+  database_mapper.py      understands the database of any shop program and copies it with clear names
+  table_importer.py       cleans Excel and CSV files and recognises their columns
+  data_connector.py       files, SQLite and database servers; restocking and selling pace
+  commercial/             audit, period comparison, purchase orders, branding, the manager's PIN
+  api_bridge.py           what the window calls (PyWebView), and Excel/PDF/PNG exports
+web_ui/                   the window: HTML, CSS and JavaScript, all local
+scripts/make_test_store.py  a made-up supermarket of any size
+tests/                    pytest
+main.py                   starts the program
+```
+
+Settings, chats and copies of your data are kept in `%LOCALAPPDATA%\StoreAI` (in `data\` when run from source).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Chart.js, the Cairo font and the Qwen3 model have their own licenses, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ---
 
-## الخصوصية وعزل التخزين
-- جميع الخطوط ومكتبات الرسم البياني ونموذج اللغة تعمل محلياً دون أي اتصالات خارجية.
-- في النسخة التنفيذية (`frozen`) تُحفظ الإعدادات، الجلسات، الكاش، الهوية التجارية، التراخيص، وإعدادات الخصوصية في مجلد المستخدم القابل للكتابة (`%LOCALAPPDATA%\StoreAI`) بعيداً عن مجلد التثبيت.
+<div dir="rtl">
+
+## بالعربي
+
+**Store AI** مساعد لصاحب المحل بيشتغل على جهازك بدون إنترنت. بتربط مبيعاتك (ملف Excel أو CSV، أو قاعدة بيانات برنامج الكاشير) وبتسأل بكلامك، بالعربي أو الإنجليزي: *كم بعت هالأسبوع؟ شو لازم أطلب؟ وين عم بخسر مصاري؟ قديش أعمل خصم على الراكد؟* وكل رقم بينحسب من بياناتك نفسها، على جهازك، وما بيطلع منه إشي.
+
+### شو بيعمل
+- **أجوبة بتقدر تتأكد منها:** الأسئلة المعروفة بالمحلات بيحسبها الكود مش النموذج، وكل جواب معه استعلام الـ SQL اللي انحسب منه. وإذا سألت عن إشي مش موجود ببياناتك بيحكيلك هيك بصراحة، بدل ما يخمّن.
+- **ملخص اليوم** أول ما تفتح البرنامج: آخر يوم مقارنة بنفس اليوم الأسبوع الماضي، والشهر لحد هلأ، وأكثر إشي انباع، وشو رح يخلص هالأسبوع، والبضاعة الواقفة.
+- **النواقص وأوامر الشراء:** قديش بيكفي كل صنف على سرعة بيعه بكل فرع، وأمر شراء جاهز Excel أو PDF.
+- **رادار التدقيق:** أصناف بتنباع بخسارة أو بلا ربح، ومصاري مجمّدة ببضاعة واقفة، ونزول مفاجئ بالمبيعات.
+- **رسوم وتقارير:** المبيعات كل شهر، وأكثر الأصناف، والتصنيفات، وتقرير تنفيذي PDF بالعربي بكبسة.
+- **بيانات أي محل:** بيقرأ الملفات والقواعد مهما كانت أسماء أعمدتها، وما بيكتب إشي بقاعدة بياناتك. وبيدعم SQL Server وPostgreSQL وMySQL وSQLite.
+- **رمز المدير (PIN)** بيخفي التكلفة والربح عن أي حدا تاني بيستعمل الجهاز.
+- **بيانات كبيرة:** جرّبناه على سوبرماركت وهمي فيه 2.57 مليون سطر بيع، وكل الأجوبة طابقت حساب يدوي بـ SQL، وملخص اليوم بياخد كم ثانية.
+
+### التشغيل
+على ويندوز 10 أو 11 مع بايثون 3.11 أو أحدث:
+
+```powershell
+pip install -r requirements.txt
+pip install -U huggingface_hub
+hf download Qwen/Qwen3-4B-GGUF Qwen3-4B-Q4_K_M.gguf --local-dir models
+python main.py
+```
+
+النموذج (2.5 غيغا) مش موجود بالمستودع، والأمر التالت بينزّله لمجلد `models`. بدونه كل الأجوبة المحسوبة والرسوم والنواقص والتقارير بتشتغل، بس الأسئلة الحرة اللي الكود ما بيعرفها بتحتاجه.
+
+لتجرّبه بدون بياناتك: من الإعدادات اختار **تجربة بيانات نموذجية**. ولتجرّبه على قاعدة كبيرة: `python scripts/make_test_store.py D:\data\store.db`.
+
+### اختصارات الكيبورد
+
+| الاختصار | الوظيفة |
+| :--- | :--- |
+| `Ctrl + K` | الكتابة بالشات |
+| `Ctrl + 2` | الرسوم البيانية |
+| `Ctrl + 3` | النواقص وإعادة الطلب |
+| `Ctrl + Shift + R` | تحديث البيانات |
+| `Ctrl + N` | محادثة جديدة |
+| `Ctrl + ,` | الإعدادات |
+
+بتقدر تغيّرها من الإعدادات.
+
+### الرخصة
+MIT، شوف ملف [LICENSE](LICENSE). وChart.js وخط Cairo ونموذج Qwen3 إلهم رخصهم الخاصة، مذكورة بـ [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+</div>

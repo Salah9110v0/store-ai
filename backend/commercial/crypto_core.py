@@ -1,7 +1,6 @@
+"""The manager's PIN (PBKDF2-HMAC-SHA256) and the words that mark a cost or profit column."""
 import hashlib
 import hmac
-
-_LICENSE_SALT_PARTS = ("StoreAI", "Commercial", "2026", "HMAC", "V1")
 
 SENSITIVE_COL_TOKENS = (
     "cost_price",
@@ -16,39 +15,6 @@ SENSITIVE_COL_TOKENS = (
     "الربح",
     "هامش",
 )
-
-
-def _signing_secret() -> bytes:
-    raw = "|".join(_LICENSE_SALT_PARTS) + "::JordanRetailAI"
-    return hashlib.sha256(raw.encode("utf-8")).digest()
-
-
-def compute_hwid_digest(node_name: str, machine_arch: str, mac_node: str, machine_guid: str) -> str:
-    """حساب بصمة الجهاز الحتمية بصيغة XXXX-XXXX-XXXX-XXXX"""
-    parts = [node_name or "host", machine_arch or "arch", mac_node]
-    if machine_guid:
-        parts.append(machine_guid)
-    digest = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest().upper()
-    return f"{digest[:4]}-{digest[4:8]}-{digest[8:12]}-{digest[12:16]}"
-
-
-def generate_license_key_core(hwid: str, plan: str) -> str:
-    """توليد مفتاح تفعيل تجاري موقّع بـ HMAC-SHA256"""
-    clean_hwid = (hwid or "").strip().upper()
-    clean_plan = (plan or "PRO").strip().upper()[:4] or "PRO"
-    msg = f"{clean_hwid}|{clean_plan}".encode("utf-8")
-    sig = hmac.new(_signing_secret(), msg, hashlib.sha256).hexdigest().upper()
-    return f"STAI-{clean_plan}-{sig[:4]}-{sig[4:8]}-{sig[8:12]}-{sig[12:16]}"
-
-
-def verify_license_key_core(hwid: str, key: str) -> bool:
-    """التحقق بالزمن الثابت من صحة مفتاح التفعيل مقابل بصمة الجهاز"""
-    cleaned = (key or "").strip().upper()
-    parts = cleaned.split("-")
-    if len(parts) != 6 or parts[0] != "STAI" or not parts[1]:
-        return False
-    expected = generate_license_key_core(hwid, parts[1])
-    return hmac.compare_digest(cleaned.encode("utf-8"), expected.encode("utf-8"))
 
 
 def hash_pin_core(pin: str, salt_hex: str) -> str:

@@ -215,12 +215,6 @@
     brandLogoFilename: document.getElementById('brand-logo-filename'),
     btnSaveBranding: document.getElementById('btn-save-branding'),
     btnResetBranding: document.getElementById('btn-reset-branding'),
-    licenseStatusBadge: document.getElementById('license-status-badge'),
-    licenseHwidCode: document.getElementById('license-hwid-code'),
-    btnCopyHwid: document.getElementById('btn-copy-hwid'),
-    licenseCustomerInput: document.getElementById('license-customer-input'),
-    licenseKeyInput: document.getElementById('license-key-input'),
-    btnActivateLicense: document.getElementById('btn-activate-license'),
 
     // Table Explorer
     selectExplorerTable: document.getElementById('select-explorer-table'),
@@ -467,7 +461,7 @@
       elements.btnExportPoPdf.addEventListener('click', () => handleExportPo('pdf'));
     }
 
-    // Commercial Dialogs, POS Presets, White-Label Branding & License
+    // Commercial Dialogs, POS Presets, White-Label Branding
     setupCommercialEventListeners();
 
     // Table Explorer select & pagination
@@ -2309,17 +2303,6 @@
       if (pyApi.get_branding) {
         applyBrandingState(await pyApi.get_branding());
       }
-      if (pyApi.get_license_status) {
-        const lic = await pyApi.get_license_status();
-        if (elements.licenseHwidCode) elements.licenseHwidCode.textContent = lic.hwid || '----';
-        if (elements.licenseStatusBadge) {
-          elements.licenseStatusBadge.textContent = lic.label || '';
-          document.getElementById('license-tab').classList.toggle('hidden', lic.status === 'open');
-        }
-        if (elements.licenseCustomerInput && lic.customer_name) {
-          elements.licenseCustomerInput.value = lic.customer_name;
-        }
-      }
       if (pyApi.get_privacy_status) {
         applyPrivacyHeaderBadge(await pyApi.get_privacy_status());
       }
@@ -2500,34 +2483,6 @@
         applyBrandingState(res);
         await loadKpis();
         showToast(t('رجع الاسم والشعار الأصلي.'), 'success');
-      });
-    }
-
-    if (elements.btnCopyHwid) {
-      elements.btnCopyHwid.addEventListener('click', async () => {
-        const hwid = (elements.licenseHwidCode ? elements.licenseHwidCode.textContent : '').trim();
-        if (!hwid) return;
-        try {
-          await navigator.clipboard.writeText(hwid);
-          showToast(t('انتسخ رقم الجهاز.'), 'success');
-        } catch (_) {
-          showToast(t('رقم هذا الجهاز: {id}', { id: hwid }), 'info');
-        }
-      });
-    }
-
-    if (elements.btnActivateLicense) {
-      elements.btnActivateLicense.addEventListener('click', async () => {
-        if (!pyApi || !pyApi.activate_license) return;
-        const key = elements.licenseKeyInput ? elements.licenseKeyInput.value.trim() : '';
-        const cust = elements.licenseCustomerInput ? elements.licenseCustomerInput.value.trim() : '';
-        const res = await pyApi.activate_license(key, cust);
-        if (res && res.success) {
-          await loadCommercialState();
-          showToast(res.message, 'success');
-        } else {
-          showToast(res?.error || t('المفتاح مش صحيح.'), 'error');
-        }
       });
     }
 

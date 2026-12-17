@@ -143,7 +143,6 @@
     'الذكاء الاصطناعي': 'AI',
     'اسم الشركة والشعار': 'Name and logo',
     'اختصارات الكيبورد': 'Keyboard shortcuts',
-    'الترخيص': 'Licence',
     'أهلاً! خلّينا نربط بياناتك': 'Welcome! Let’s connect your data',
     'اختار ملف Excel فيه مبيعاتك، أو قاعدة بيانات برنامج الكاشير. ما عندك ملف جاهز؟ احفظ الملف النموذجي وعبّيه، أو جرّب بيانات محل نموذجية.': 'Choose an Excel file with your sales, or the database of your cash-register program. No file ready? Save the template and fill it in, or try a sample shop.',
     'شو لازم يكون بالملف؟': 'What should the file have?',
@@ -228,14 +227,6 @@
     'هذا الاختصار مستخدم لإشي ثاني. اختر أزرار ثانية.': 'This shortcut is already in use. Choose other keys.',
     'رجوع للاختصارات الأصلية': 'Restore original shortcuts',
     'رجعت الاختصارات الأصلية.': 'Original shortcuts restored.',
-    'رقم هذا الجهاز:': 'This computer’s number:',
-    'رقم هذا الجهاز: {id}': 'This computer’s number: {id}',
-    'نسخ رقم الجهاز': 'Copy number',
-    'انتسخ رقم الجهاز.': 'Number copied.',
-    'اسم العميل': 'Customer name',
-    'مفتاح التفعيل': 'Licence key',
-    'تفعيل الترخيص': 'Activate licence',
-    'المفتاح مش صحيح.': 'This key is not valid.',
 
     // Dialogs and notices
     'إشعارات البرنامج': 'Notifications',

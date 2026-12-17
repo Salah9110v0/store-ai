@@ -65,8 +65,7 @@ hidden_imports = [
     "backend.commercial.branding",
     "backend.commercial.analytics",
     "backend.commercial.security",
-    "backend.commercial.crypto_core_rs",
-    "backend.commercial.crypto_core_rs._native",
+    "backend.commercial.crypto_core",
 ]
 
 a = Analysis(
@@ -79,7 +78,6 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        "backend.commercial.crypto_core",
         "test_qwen",
         "torch",
         "torchvision",

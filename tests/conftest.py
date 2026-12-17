@@ -8,7 +8,7 @@ import pytest
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Tests get their own data folder, set before any backend import, so they never read or write the
-# real settings, chats, license or PIN on this machine.
+# real settings, chats or PIN on this machine.
 _TEST_DATA_DIR = tempfile.mkdtemp(prefix="storeai_tests_")
 os.environ["STORE_AI_DATA_DIR"] = _TEST_DATA_DIR
 
