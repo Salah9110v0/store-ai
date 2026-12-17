@@ -1,3 +1,4 @@
+import copy
 import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -155,7 +156,22 @@ class CommercialAnalytics:
         }
 
     def run_smart_audit(self, dc, ai_engine=None) -> Dict[str, Any]:
-        """فحص شامل لاكتشاف التسعير الخاسر، البضاعة الراكدة، وتراجع أداء الفروع"""
+        """فحص شامل لاكتشاف التسعير الخاسر، البضاعة الراكدة، وتراجع أداء الفروع.
+        The result is kept until the data changes: the audit page, the summary of the day and the questions about
+        lost money and slow stock all ask for it. A copy goes out, because the PIN lock masks costs in what it gets."""
+        if dc is not None and getattr(dc, "engine", None) is not None and hasattr(dc, "data_version"):
+            if hasattr(dc, "check_and_sync_live_changes"):
+                dc.check_and_sync_live_changes()
+            key =(id(dc), getattr(dc, "data_version", None), id(dc.engine), id(ai_engine))
+            kept = getattr(self, "_audit", None)
+            if kept and kept[0] == key:
+                return copy.deepcopy(kept[1])
+            found = self._audit_now(dc, ai_engine)
+            self._audit = (key, copy.deepcopy(found))
+            return found
+        return self._audit_now(dc, ai_engine)
+
+    def _audit_now(self, dc, ai_engine=None) -> Dict[str, Any]:
         alerts: List[Dict[str, Any]] = []
         curr = ""
         if ai_engine:
@@ -171,9 +187,13 @@ class CommercialAnalytics:
         table_names = inspector.get_table_names()
         lower_map = {t.lower(): t for t in table_names}
 
+        # The item list the program made from the data comes first: the copy of a database also keeps its raw
+        # tables, and a raw stock table has item numbers and no names, while the sales hold prices of single sales
+        made = [t["name"] for t in getattr(dc, "imported_tables", None) or [] if t.get("kind") == "stock" and t.get("name") in table_names]
+
         # 1) فحص هوامش الربح والتسعير الخاسر (selling_price <= cost_price)
         margin_risk_count = 0
-        for tbl in table_names:
+        for tbl in made + [t for t in table_names if t not in made]:
             cols = [c["name"] for c in inspector.get_columns(tbl)]
             cost_col = self._pick_col(cols, ("cost_price", "سعر_التكلفة", "unit_cost", "cost", "تكلفة"))
             price_col = self._pick_col(cols, ("selling_price", "سعر_البيع", "unit_price", "price", "سعر"), exclude=cost_col)
@@ -272,11 +292,12 @@ class CommercialAnalytics:
                                 })
             else:
                 src = self._find_sales_source(dc)
-                inv_tbl = next(
+                inv_tbl = made[0] if made else next(
                     (
                         t for t in table_names
                         if not any(b in t.lower() for b in ("sale", "order", "invoice", "مبيعات", "فواتير")) and not dc.is_movement_table(t)
-                        and self._pick_col([c["name"] for c in inspector.get_columns(t)], ("quantity", "الكمية_المتوفرة", "stock", "qty", "كمية"))
+                        and self._pick_col(cols := [c["name"] for c in inspector.get_columns(t)], ("quantity", "الكمية_المتوفرة", "stock", "qty", "كمية"))
+                        and self._pick_col(cols, ("اسم_الموديل", "اسم_الصنف", "product_name", "item_name", "name"))
                     ),
                     None,
                 )
@@ -290,14 +311,17 @@ class CommercialAnalytics:
                             q_sd = dc._quote_identifier(src["date_col"])
                             _, dr, _ = dc.execute_query(f"SELECT MAX({q_sd}) AS mx FROM {q_st}")
                             mx = pd.to_datetime(dr[0]["mx"], errors="coerce") if dr else pd.NaT
-                            _, srows, _ = dc.execute_query(f"SELECT {q_sn} AS nm, {q_sd} AS dt FROM {q_st}")
+                            # The last sale of every item, worked out by the database: one row an item. Reading every
+                            # sale row here took many minutes on a few million rows, and stopped at the row limit
+                            _, srows, _ = dc.execute_query(f"SELECT {q_sn} AS nm, MAX({q_sd}) AS dt FROM {q_st} GROUP BY {q_sn}")
+                            cutoff = mx - pd.Timedelta(days=30) if not pd.isna(mx) else pd.NaT
                             for sr in srows or []:
                                 nm = str(sr.get("nm") or "").strip().lower()
                                 if not nm:
                                     continue
                                 all_sold_names.add(nm)
                                 dv = pd.to_datetime(sr.get("dt"), errors="coerce")
-                                if pd.isna(mx) or (not pd.isna(dv) and dv >= (mx - pd.Timedelta(days=30))):
+                                if pd.isna(cutoff) or (not pd.isna(dv) and dv >= cutoff):
                                     recent_sold_names.add(nm)
                         else:
                             _, srows, _ = dc.execute_query(f"SELECT DISTINCT {q_sn} AS nm FROM {q_st}")
@@ -397,7 +421,12 @@ class CommercialAnalytics:
             min_lvl = int(it.get("min_reorder_level") or 5)
             burn = it.get("daily_burn_rate")
             # صنف لم يُبع في هذا الفرع: نكمله لحد الأمان فقط، ولا نطلبه إذا كان عند الحد
-            target_qty = min_lvl if burn == 0 else max(min_lvl * 2, math.ceil(float(burn or 0) * safe_days))
+            if not burn:
+                target_qty = min_lvl
+            else:
+                need = math.ceil(float(burn) * safe_days * 1.25)  # what sells in the coverage days, and a quarter more
+                # Stock that lasts past the coverage days is not ordered even under its minimum: it would freeze money
+                target_qty = need if cur_qty >= float(burn) * safe_days else max(need, min_lvl)
             order_qty = int(target_qty - cur_qty)
             if order_qty <= 0:
                 continue

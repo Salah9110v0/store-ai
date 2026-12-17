@@ -433,7 +433,7 @@
           <section class="settings-section active" id="settings-data">
             <div class="welcome-banner hidden" id="wizard-welcome-banner">
               <strong>أهلاً! خلّينا نربط بياناتك</strong>
-              <span>اختر ملف Excel أو CSV أو قاعدة بيانات، أو جرّب بيانات محل نموذجية.</span>
+              <span>اختار ملف Excel فيه مبيعاتك، أو قاعدة بيانات برنامج الكاشير. ما عندك ملف جاهز؟ احفظ الملف النموذجي وعبّيه، أو جرّب بيانات محل نموذجية.</span>
             </div>
             <p class="current-source" id="modal-active-source-pill">
               <span>المصدر الحالي</span><strong id="modal-source-name"></strong>
@@ -452,6 +452,16 @@
                 <input type="text" class="field" id="wizard-file-path" dir="ltr" placeholder="C:\store_data.xlsx" readonly>
                 <button type="button" class="btn" id="btn-wizard-browse">اختيار ملف</button>
               </div>
+              <details class="file-help">
+                <summary>شو لازم يكون بالملف؟</summary>
+                <ul>
+                  <li>ورقة للمبيعات، كل سطر بيعة: التاريخ، واسم الصنف، والكمية، والسعر أو المبلغ. والفرع ورقم الفاتورة إذا موجودين.</li>
+                  <li>ورقة للأصناف إذا بدك تعرف الربح والنواقص: اسم الصنف، وسعر التكلفة، وسعر البيع، والكمية الموجودة.</li>
+                  <li>أسماء الأعمدة بأي لغة. البرنامج بيعرفها لحاله، وبتقدر تصلّحها بعد الربط.</li>
+                  <li>أغلب برامج الكاشير بتصدّر تقرير المبيعات Excel أو CSV من صفحة التقارير.</li>
+                </ul>
+                <button type="button" class="btn" id="btn-save-template">احفظ الملف النموذجي</button>
+              </details>
             </div>
 
             <div id="wizard-group-sqlserver" class="server-group" style="display: none;">

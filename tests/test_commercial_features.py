@@ -345,16 +345,22 @@ class TestCommercialFeatures:
             assert aud["summary"]["total_alerts"] > 0
             assert aud["summary"]["frozen_capital"] > 0
 
-            po = bridge.get_reorder_po(coverage_days=14)
+            po = bridge.get_reorder_po(coverage_days=60)
             assert po["total_items"] > 0
             assert po["total_units_to_order"] > 0
             assert po["has_cost_data"] is True
+            # Stock that lasts longer than the days asked is not ordered, even under its minimum: it would freeze money
+            two_weeks = bridge.get_reorder_po(coverage_days=14)
+            assert all(not it["daily_burn_rate"] or it["estimated_days"] < 14 for it in two_weeks["items"])
+            assert bridge.export_reorder_po_excel(14)["success"]
         finally:
             bridge.dc.close()
 
     def test_rust_native_crypto_backend_active_and_exact(self):
         from backend.commercial import security
-        from backend.commercial import crypto_core, crypto_core_rs
+        from backend.commercial import crypto_core
+        # The native module is built for Windows only; a server uses the same code in Python
+        crypto_core_rs = pytest.importorskip("backend.commercial.crypto_core_rs", exc_type=ImportError)
 
         assert security.CRYPTO_BACKEND == "rust_native"
         hwid_rs = crypto_core_rs.compute_hwid_digest("NODE-1", "AMD64", "12345", "guid-xyz")

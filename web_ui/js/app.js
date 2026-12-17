@@ -543,6 +543,7 @@
     });
 
     elements.btnWizardBrowse.addEventListener('click', handleBrowseFile);
+    document.getElementById('btn-save-template')?.addEventListener('click', saveStoreTemplate);
   }
 
   // ==========================================
@@ -1157,8 +1158,29 @@
       <div class="empty-chat">
         <strong>${escapeHtml(t('شو بدك تعرف من بياناتك؟'))}</strong>
         <span>${escapeHtml(t('اسأل بكلامك، والجواب بينحسب من بياناتك على هذا الجهاز.'))}</span>
-      </div>`;
+      </div>
+      <section class="day-brief hidden" id="day-brief" aria-live="polite"></section>`;
     renderQuickSuggestions(homeQuestions);
+    loadDayBrief();
+  }
+
+  // The summary of the day, shown before any question is asked
+  async function loadDayBrief() {
+    if (!pyApi || typeof pyApi.get_daily_brief !== 'function') return;
+    const brief = await pyApi.get_daily_brief().catch(() => null);
+    const box = document.getElementById('day-brief');
+    if (!box || !brief || !brief.actions || !brief.actions.length) return;
+    const icons = { action: 'icon-check', tip: 'icon-bulb', warning: 'icon-alert' };
+    box.innerHTML = `
+      <div class="day-brief-head"><strong>${escapeHtml(brief.title)}</strong><span>${escapeHtml(brief.summary || '')}</span></div>
+      <ul class="advisory-actions-list">${brief.actions.map(act => `
+        <li class="advisory-action-item ${escapeHtml(act.type || 'action')}">${icon(icons[act.type] || 'icon-check')}
+          <div><div class="advisory-item-title">${escapeHtml(act.title)}</div><div class="advisory-item-text">${escapeHtml(act.text)}</div></div>
+        </li>`).join('')}</ul>`;
+    box.classList.remove('hidden');
+    if (brief.questions && brief.questions.length) {
+      renderQuickSuggestions([...brief.questions, ...homeQuestions.filter(q => !brief.questions.includes(q))].slice(0, 6));
+    }
   }
 
   async function createNewSession() {
@@ -2104,6 +2126,17 @@
     }
   }
 
+  // A ready Excel file with the columns the program knows, for a shop that has no export to start from
+  async function saveStoreTemplate() {
+    if (!pyApi || typeof pyApi.save_store_template !== 'function') return;
+    try {
+      const res = await pyApi.save_store_template();
+      showToast(res && res.success ? res.message : (res?.error || t('ما قدرت أحفظ الملف.')), res && res.success ? 'success' : 'error');
+    } catch (e) {
+      showToast(t('صار خطأ: {error}', { error: e }), 'error');
+    }
+  }
+
   async function handleBrowseFile() {
     if (!pyApi) return;
     try {
@@ -2396,7 +2429,7 @@
     try {
       const res = await fn(days);
       if (res && res.success) {
-        showToast(res.message, 'success');
+        showToast(res.message, res.nothing ? 'info' : 'success');
       } else {
         showToast(res?.error || t('ما قدرت أصدّر الملف.'), 'error');
       }

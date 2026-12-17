@@ -1,6 +1,6 @@
 {
   "schema": "rust-anything/bridge@1",
-  "root": "C:\\Users\\salah911\\Desktop\\app(AI)\\backend\\commercial",
+  "root": "backend/commercial",
   "unit": "crypto_core.py",
   "language": "python",
   "kind": "pyo3",

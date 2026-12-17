@@ -4,7 +4,9 @@ Every program names and splits its tables differently. The mapper looks at names
 English), declared keys and the values themselves, then writes the result as the same clean tables that
 table_importer makes from a file. The rest of the app never sees the original names.
 """
+import os
 import re
+import sys
 from functools import lru_cache
 from dataclasses import dataclass, field
 from itertools import combinations
@@ -29,7 +31,47 @@ def is_secret(name: str) -> bool:
     return bool(SECRET.search(full_words(name)) or SECRET.search(str(name).lower()))
 
 
-MAX_ROWS = 2_000_000  # the newest rows of a larger table are read, and the user is told
+MAX_ROWS = 2_000_000  # always read at least this many; more when the memory of the server allows (max_rows)
+MOST_ROWS = 40_000_000
+ROW_BYTES = 900  # memory one sold row takes while a database is read: 2.57 million rows took 2.1 GB
+
+
+def free_memory() -> int:
+    """Bytes of memory free for the program now, inside a container's limit too. 0 when it cannot be told."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in (
+                    "total", "free", "total_page", "free_page", "total_virtual", "free_virtual", "free_extended")]
+            status = Status()
+            status.length = ctypes.sizeof(Status)
+            return int(status.free) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else 0
+        with open("/proc/meminfo") as f:
+            free = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:"))
+        for most, used in (("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+                           ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes")):
+            try:
+                with open(most) as a, open(used) as b:
+                    limit, now = a.read().strip(), int(b.read().strip())
+            except (OSError, ValueError):
+                continue
+            if limit.isdigit() and int(limit) < 1 << 60:
+                free = min(free, int(limit) - now)
+            break
+        return max(0, free)
+    except Exception:
+        return 0
+
+
+def max_rows() -> int:
+    """How many rows of one table to read: half of the free memory, so the AI model and the other stores keep the rest.
+    STOREAI_MAX_DB_ROWS sets it by hand."""
+    fixed = os.environ.get("STOREAI_MAX_DB_ROWS", "").strip()
+    if fixed.isdigit():
+        return max(1000, int(fixed))
+    return max(MAX_ROWS, min(MOST_ROWS, int(free_memory() * 0.5 / ROW_BYTES)))
 KEY_WORDS = {"id", "number", "guid", "code", "key", "fk", "pk", "uid", "uuid", "ref", "رقم", "كود", "رمز", "معرف"}
 NOISE_WORDS = {"tbl", "table", "t", "dbo", "data", "master", "main", "list", "file", "info", "card", "جدول", "ملف", "بطاقه", "بيانات", "قائمه", "دليل"}
 
@@ -150,6 +192,7 @@ class Schema:
 
     def __init__(self, engine):
         self.engine = engine
+        self.limit = MAX_ROWS  # rows read of one table; the mapper sets it from the free memory
         self.tables: List[Table] = []
         self._samples: Dict[Tuple, List[Any]] = {}
         self._unique: Dict[Tuple, bool] = {}
@@ -229,8 +272,8 @@ class Schema:
     def read(self, t: Table, cols: List[str]) -> pd.DataFrame:
         src = self._from(t)
         query = select(*[src.c[c] for c in cols])
-        if t.rows > MAX_ROWS and t.key:
-            query = query.order_by(src.c[t.key].desc()).limit(MAX_ROWS)
+        if t.rows > self.limit and t.key:
+            query = query.order_by(src.c[t.key].desc()).limit(self.limit)
         frame = pd.DataFrame([tuple(r) for r in self.conn.execute(query).fetchall()], columns=cols)
         for c in cols:
             if frame[c].dtype == object:
@@ -245,6 +288,7 @@ class Schema:
 class DatabaseMapper:
     def __init__(self, schema: Schema, overrides: Optional[Dict[str, str]] = None):
         self.schema = schema
+        schema.limit = self.limit = max_rows()
         self.overrides = overrides or {}  # "table.column" -> role chosen by the user
         self.tables = [t for t in schema.tables if t.rows]
         self._links: Dict[Table, Dict[str, Link]] = {}
@@ -466,8 +510,8 @@ class DatabaseMapper:
     def _read(self, t: Table, cols: List[str]) -> pd.DataFrame:
         if t not in self.used:
             self.used.append(t)
-            if t.rows > MAX_ROWS:
-                self.notes.append(f"الجدول {t.name} كبير جداً، فانقرأ منه آخر {MAX_ROWS:,} سطر.")
+            if t.rows > self.limit:
+                self.notes.append(f"الجدول {t.name} أكبر من ذاكرة السيرفر، فانقرأ منه آخر {self.limit:,} سطر.")
         beside = {c: self._beside[int(c[1:])] for c in cols if c.startswith("@")}
         cols = [c for c in cols if c not in beside] + [mine for _, _, mine, _ in beside.values()]
         plain = list(dict.fromkeys(part for c in cols for part in ([c] if c in t.columns else c.split("+"))))
@@ -501,10 +545,13 @@ class DatabaseMapper:
             label, wanted = self.label_col(target), {}
             if label and entity not in out:
                 wanted[entity] = label
-            extra = ("code", "cost", "brand", "category", "size", "color", *(() if {"unit_price", "total", "net"} & set(out) else ("unit_price",))) if entity == "product" else ("city",) if entity == "customer" else ()
+            extra = ("code", "cost", "brand", "category", "size", "color", *(() if {"unit_price", "total", "net"} & set(out) else ("unit_price",))) if entity == "product" else ("city",) if entity in ("customer", "branch") else ()
             for role in extra:
                 c = self.col_of(target, role)
-                if c and role not in out and c not in inner and not self._is_empty(target, c) and not (role == "code" and c in (link.keys[0], label) and self._is_number(target, c)):
+                # the city of a sale is the city of its branch when the branches have one: every sale has a branch,
+                # while many are made to a customer nobody wrote down
+                again = entity == "branch" and role == "city"
+                if c and (role not in out or again) and c not in inner and not self._is_empty(target, c) and not (role == "code" and c in (link.keys[0], label) and self._is_number(target, c)):
                     wanted[role] = c
             onward = {"product": ("product", "category", "brand"), "customer": ("city",)}.get(entity, ())
             follow = {c: x for c, x in inner.items() if not x.target.is_document and x.target is not t and (self._about(c) or x.target.entity) in onward}
@@ -514,8 +561,32 @@ class DatabaseMapper:
             for role, source in wanted.items():
                 if got[role].notna().any():
                     out[role], names[role] = got[role], self.source_name(target, source)
+                    if role == entity and role in ("customer", "employee"):
+                        out[role] = self._tell_apart(frame[f"{prefix}{col}"], out[role], link)
             if follow:
                 self._describe(got, target, "@", out, names, tuple(c for c in inner if c not in follow), depth + 1)
+
+    def _tell_apart(self, keys: pd.Series, people: pd.Series, link: "Link") -> pd.Series:
+        """Two customers (or employees) with the same name stay two: a name that more than one of them has gets
+        their phone after it, or their number when there is no phone. A name nobody else has stays as it is."""
+        tags = text_keys(keys)
+        pairs = pd.DataFrame({"name": people, "key": tags}).dropna().drop_duplicates()
+        many = pairs.groupby("name")["key"].nunique()
+        shared = set(many[many > 1].index)
+        if not shared:
+            return people
+        phone = self.col_of(link.target, "phone")
+        if phone:
+            phones = text_keys(self._lookup(keys.to_frame("k"), ["k"], link, {"phone": phone})["phone"])
+            phones = phones.where(phones.astype(str).str.strip().ne("") & phones.notna())
+            if phones.notna().any() and phones.groupby(tags).nunique().le(1).all():  # one phone for one person
+                tags = phones.where(phones.notna(), "#" + tags.astype(str))
+            else:
+                tags = "#" + tags.astype(str)
+        else:
+            tags = "#" + tags.astype(str)
+        which = people.isin(shared) & tags.notna() & keys.notna()
+        return people.where(~which, people.astype(str) + " (" + tags.astype(str) + ")")
 
     def documents(self, candidate: Dict[str, Any]) -> Tuple[pd.DataFrame, Dict[str, str]]:
         """One row per sold item with everything known about it, in role names. Canceled rows are already gone."""
@@ -570,6 +641,19 @@ class DatabaseMapper:
             below_zero = pd.to_numeric(out["net"], errors="coerce").groupby(out["__doc"]).transform("sum") < 0
             if below_zero.mean() < 0.5:  # some programs write a return as an invoice with a negative value
                 out.loc[below_zero & (out["__kind"] == "sale"), "__kind"] = "return"
+        cut = (lines if lines is not None else head.target if head else None)
+        if cut is not None and cut.rows > self.limit and "date" in out:
+            # Only the newest rows were read. Keep whole days from the first complete one, and do not add the older
+            # invoices without their items: every answer then covers the same days, and the user is told which
+            days = pd.to_datetime(out["date"], errors="coerce").dt.normalize()
+            first = days.min()
+            if pd.notna(first):
+                out = out[days > first].reset_index(drop=True)
+                start = (first + pd.Timedelta(days=1)).date().isoformat()
+                self.notes = [n for n in self.notes if cut.name not in n]
+                self.notes.append(f"جدول {cut.name} فيه {cut.rows:,} سطر، أكثر من ذاكرة السيرفر، فانقرأت المبيعات من {start} لآخر يوم فيه."
+                                  f" الأسئلة عن فترة أقدم ما إلها بيانات. (STOREAI_MAX_DB_ROWS بيرفع الحد إذا الذاكرة بتسمح)")
+            return out[out["__kind"] != "drop"].reset_index(drop=True), names
         if lines is not None and head and head.keys:
             alone, _ = self.documents({"lines": None, "head": Link([], head.target, head.keys), "product": None, "kind": candidate["kind"]}) if head.target.rows > out["__doc"].nunique() else (None, None)
             if alone is not None and not alone.empty:
@@ -650,7 +734,7 @@ class DatabaseMapper:
             discount = plain * percent if percent is not None else discount
         value = next((v for v in (net, total, plain) if v is not None), pd.Series(0.0, index=out.index))
         value = value.fillna(plain if plain is not None else 0)
-        if net is None and discount is not None and plain is not None and (total is None or ((total - plain).abs() <= 0.01).mean() > 0.9):
+        if net is None and discount is not None and plain is not None and self._total_before_discount(total, plain, discount):
             value = value - discount.fillna(0)  # the row total was written before its own discount
         head_total, head_net, head_discount = (number(r) for r in ("head_total", "head_net", "head_discount"))
         target = head_net
@@ -680,6 +764,19 @@ class DatabaseMapper:
             out["cost"] = number("cost") / qty.abs().where(qty != 0)  # the cost of the whole row, not of one piece
         if qty is not None and (qty < 0).mean() > 0.9:  # stock movements write what went out as negative
             out["qty"], out["net"] = -qty, out["net"].abs()
+
+    @staticmethod
+    def _total_before_discount(total: Optional[pd.Series], plain: pd.Series, discount: pd.Series) -> bool:
+        """Whether a row's total is its price before its own discount, so the discount is still to be taken off.
+        Only the rows that have a discount can tell: most rows have none, and their total is the price either way."""
+        if total is None:
+            return True
+        cut = discount.fillna(0).abs() > 0.005
+        if not cut.any():
+            return False
+        before = ((total - plain).abs() <= 0.01)[cut].mean()
+        after = ((total - (plain - discount.fillna(0))).abs() <= 0.01)[cut].mean()
+        return before > after
 
     @staticmethod
     def _as_percent(name: str, discount: pd.Series, plain: pd.Series, paid: Optional[pd.Series]) -> Optional[pd.Series]:
@@ -822,12 +919,12 @@ class DatabaseMapper:
         if tables:
             tables += self._other_tables(documents)
         elif (items is None or only_says_yes) and not any(t.has(SALE_WORDS - {"ticket", "tickets"}) or t.has(STOCK_WORDS) or t.entity == "product" for t in self.tables):  # a company that sells nothing: every table, with names in place of numbers
-            tables = self._other_tables(set(), OTHER_TABLES * 2, MAX_ROWS)
+            tables = self._other_tables(set(), OTHER_TABLES * 2, self.limit)
         return MappedDatabase(tables, [(t.schema, t.name) for t in self.used], sources) if tables else None
 
     def _other_tables(self, documents: Set[Table], most: int = OTHER_TABLES, max_rows: int = OTHER_ROWS) -> List[ImportedTable]:
         """Customers, suppliers, employees, expenses... under their own names, so they can be asked about too."""
-        out, shop, left = [], max_rows == OTHER_ROWS, MAX_ROWS
+        out, shop, left = [], max_rows == OTHER_ROWS, self.limit
         for t in sorted(self.tables, key=lambda t: (not t.entity, t.rows)):
             if t in documents or not 0 < t.rows <= min(max_rows, left) or t.has(DEAD_WORDS if shop else DEAD_WORDS - {"log", "logs", "history"}) or (shop and t.entity in ("product", "category")) or len(out) >= most:
                 continue

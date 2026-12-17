@@ -1,7 +1,9 @@
+import copy
 import os
 import sys
 import json
 import re
+import shutil
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
 
@@ -47,6 +49,9 @@ class StoreAPIBridge:
         self.license = LicenseManager()
         self.privacy = PrivacyPinManager()
         self.commercial = CommercialAnalytics()
+        from backend.ai.owner_answers import OwnerAnswers
+        self.owner_answers = OwnerAnswers(self)
+        self.ai.owner = self.owner_answers.answer  # what to order, forecast, money lost, discounts, the day
         self.ui = UiSettings()
         self.ai.ui_language = self.ui.language
 
@@ -257,6 +262,24 @@ class StoreAPIBridge:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def get_daily_brief(self) -> Dict[str, Any]:
+        """ملخص اليوم: يطلع أول ما يفتح صاحب المحل البرنامج، بدون ما يسأل"""
+        try:
+            self.dc.check_and_sync_live_changes()
+            if not self.dc.engine:
+                return {}
+            say = (lambda ar, en: en) if self.language == "en" else (lambda ar, en: ar)
+            brief = self.owner_answers.daily_brief(self.ai.detect_currency_symbol(), say) or {}
+            if brief:
+                brief["questions"] = [say(*q) for q in (("شو لازم أطلب هالأسبوع؟", "What should I order this week?"),
+                                                         ("وين عم بخسر مصاري؟", "Where am I losing money?"),
+                                                         ("توقع مبيعات الشهر الجاي", "Forecast next month's sales"),
+                                                         ("قديش أعمل خصم على الراكد؟", "How much discount on slow stock?"))]
+            return brief
+        except Exception as e:
+            print(f"[StoreAI] daily brief note: {type(e).__name__}: {e}")
+            return {}
+
     def get_ai_status(self) -> Dict[str, Any]:
         """حالة محرك الذكاء الاصطناعي المحلي"""
         try:
@@ -406,7 +429,18 @@ class StoreAPIBridge:
     # 4. الرسوم البيانية والتحليل المالي
     # ==========================
     def _sales_charts(self) -> Optional[Dict[str, Any]]:
-        """رسوم المبيعات من نفس تعريفات الشات، حتى تتطابق الأرقام بينهما"""
+        """رسوم المبيعات من نفس تعريفات الشات، حتى تتطابق الأرقام بينهما.
+        Kept until the data changes: each one adds up every sale row, seconds on a few million of them"""
+        self.dc.check_and_sync_live_changes()
+        key = (self.dc.data_version, id(self.dc.engine))
+        kept = getattr(self, "_charts_kept", None)
+        if kept and kept[0] == key:
+            return copy.deepcopy(kept[1])
+        charts = self._sales_charts_now()
+        self._charts_kept = (key, copy.deepcopy(charts))
+        return charts
+
+    def _sales_charts_now(self) -> Optional[Dict[str, Any]]:
         months = self.ai.metrics.breakdown("revenue", ("month",))[-12:]
         if not months:
             return None
@@ -929,6 +963,11 @@ class StoreAPIBridge:
             (os.path.join(win_fonts, "tahoma.ttf"), os.path.join(win_fonts, "tahomabd.ttf")),
             (os.path.join(win_fonts, "segoeui.ttf"), os.path.join(win_fonts, "segoeuib.ttf")),
         ]
+        candidates += [  # Linux servers
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+            ("/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf"),
+            ("/usr/share/fonts/truetype/freefont/FreeSans.ttf", "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"),
+        ]
         for reg, bold in candidates:
             if os.path.exists(reg):
                 return reg, bold if os.path.exists(bold) else reg
@@ -1357,7 +1396,8 @@ class StoreAPIBridge:
         po = self.get_reorder_po(coverage_days=coverage_days)
         items = po.get("items", [])
         if not items:
-            return {"success": False, "error": "لا توجد أصناف منخفضة لتوليد أمر شراء لها."}
+            return {"success": True, "nothing": True,
+                    "message": self._say(f"ما في إشي لازم تطلبه هلأ: كل الأصناف بتكفي أكثر من {po.get('coverage_days', coverage_days)} يوم على سرعة بيعها.")}
         headers = ["الصنف", "الكود", "الفرع", "الرصيد الحالي", "السحب اليومي", "كمية الطلب المقترحة", "تكلفة الوحدة", "إجمالي الصنف"]
         headers = [self._say(h) for h in headers]
         rows = [
@@ -1379,7 +1419,8 @@ class StoreAPIBridge:
         po = self.get_reorder_po(coverage_days=coverage_days)
         items = po.get("items", [])
         if not items:
-            return {"success": False, "error": "لا توجد أصناف منخفضة لتوليد أمر شراء لها."}
+            return {"success": True, "nothing": True,
+                    "message": self._say(f"ما في إشي لازم تطلبه هلأ: كل الأصناف بتكفي أكثر من {po.get('coverage_days', coverage_days)} يوم على سرعة بيعها.")}
         headers = [self._say(h) for h in ("الصنف", "الفرع", "الرصيد", "الكمية المطلوبة", "تكلفة الوحدة", "الإجمالي التقديري")]
         rows = [
             [
@@ -1399,6 +1440,23 @@ class StoreAPIBridge:
             f"إجمالي الوحدات: {po['total_units_to_order']} | التكلفة التقديرية: {self._pdf_number(tot_cost)} {curr}".strip()
         )
         return self.export_pdf(self._say(f"أمر شراء موردين (تغطية {po['coverage_days']} يوم)"), headers, rows, summary=self._say(summary))
+
+    def save_store_template(self) -> Dict[str, Any]:
+        """The Excel template with the sheets and columns the program knows, saved to Downloads and opened to fill in"""
+        root = get_app_root()
+        found = next((p for p in (os.path.join(root, "web_ui", "assets", "store_template.xlsx"),
+                                  os.path.join(root, "_internal", "web_ui", "assets", "store_template.xlsx"),
+                                  os.path.join(getattr(sys, "_MEIPASS", root), "web_ui", "assets", "store_template.xlsx"))
+                      if os.path.exists(p)), None)
+        if not found:
+            return {"success": False, "error": self._say("ما لقيت الملف النموذجي مع البرنامج.")}
+        name, path = self._resolve_export_path(self._say("نموذج بيانات المحل"), "xlsx", prefix=self._say("نموذج"))
+        try:
+            shutil.copyfile(found, path)
+        except OSError as e:
+            return {"success": False, "error": f"{self._say('ما قدرت أحفظ الملف.')} {e}"}
+        self._open_file_safe(path)
+        return {"success": True, "file_path": path, "message": self._say(f"انحفظ الملف النموذجي: {name}. عبّيه بمبيعاتك واربطه من هون.")}
 
     def export_executive_brief_pdf(self) -> Dict[str, Any]:
         """تصدير التقرير التنفيذي الدوري الشامل بضغطة زر"""

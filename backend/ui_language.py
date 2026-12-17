@@ -79,7 +79,7 @@ EXACT = {
     "رمز PIN غير صحيح.": "This PIN is not correct.", "تم فتح وضع المدير لعرض التكاليف والأرباح.": "Unlocked. Cost and profit are visible.", "تم قفل بيانات التكلفة وهوامش الربح.": "Locked. Cost and profit are hidden.",
     "يرجى إدخال رمز PIN الصحيح لإلغاء القفل.": "Type the correct PIN to remove the lock.", "تم إيقاف قفل خصوصية المدير.": "Lock removed.", "تعذر فحص المحرك": "The AI could not be tested.",
     # reports and files
-    "تقرير إداري": "Report", "تقرير": "report", "جدول_بيانات": "table", "تنفيذي": "executive", "التقرير التنفيذي الدوري الشامل": "Executive report", "التقرير_التنفيذي_الدوري": "report",
+    "نموذج بيانات المحل": "shop data template", "نموذج": "template", "ما لقيت الملف النموذجي مع البرنامج.": "The template file is missing from the program.", "ما قدرت أحفظ الملف.": "The file could not be saved.", "تقرير إداري": "Report", "تقرير": "report", "جدول_بيانات": "table", "تنفيذي": "executive", "التقرير التنفيذي الدوري الشامل": "Executive report", "التقرير_التنفيذي_الدوري": "report",
     "الملخص التنفيذي وأبرز المؤشرات": "Summary and key figures", "ملاحظة: وضع خصوصية المدير مفعل؛ أرقام التكلفة والأرباح مخفية في هذا المستند.": "Note: the manager lock is on, so costs and profits are hidden in this document.",
     "مقارنة الأداء الدوري": "Compared with the period before", "الأسبوع الأخير vs السابق": "Last 7 days", "آخر 30 يوم vs السابق": "Last 30 days", "الفترة": "Period", "الفترة الحالية": "Now", "الفترة السابقة": "Before", "نسبة التغير": "Change",
     "أعلى الأصناف حركةً ومبيعاً": "Best-selling items", "الاسم": "Name", "الصنف": "Item", "الكود": "Code", "الإجمالي / الكمية": "Total", "أهم تنبيهات رادار التدقيق الذكي": "Main audit findings", "مخفي بوضع الموظف": "Hidden by the manager lock",
@@ -112,6 +112,8 @@ PATTERNS = [(re.compile(p), e) for p, e in [
     (r"تم تحميل ملف الـ (\S+) وتحويله لقاعدة بيانات نشطة بنجاح\.", r"The \1 file was loaded."), (r"تم الاتصال بنجاح بخادم (\S+) على (.*)\.", r"Connected to \1 on \2."),
     (rf"فشل الاتصال بمصدر البيانات: {_P}", r"The data source could not be connected: \1"), (rf"فشل اختبار الاتصال: {_P}", r"The connection test failed: \1"), (r"ما قدرت أوصل لقاعدة البيانات: (.*)", r"The database could not be reached: \1"),
     (r"الاتصال بالملف النشط سليم \(تم اكتشاف (\d+) جدول\)\.", r"The connection works, \1 tables found."), (r"انربطت البيانات وصارت جاهزة: (.*)", r"Connected and ready: \1"),
+    (r"انحفظ الملف النموذجي: (.*)\. عبّيه بمبيعاتك واربطه من هون\.", r"The template was saved: \1. Fill it with your sales and link it here."),
+    (r"ما في إشي لازم تطلبه هلأ: كل الأصناف بتكفي أكثر من (\d+) يوم على سرعة بيعها\.", r"Nothing needs ordering now: every item lasts more than \1 days at its selling pace."),
     (r"الذكاء الاصطناعي شغال، وجاوب خلال (\S+) ثانية\.", r"The AI is working. It answered in \1 seconds."), (r"الذكاء الاصطناعي مش شغال.*", "The AI model is not running. Calculations still work, but free questions do not."), (r"تعذر تشغيل المحرك: (.*)", r"The AI could not start: \1"),
     (r"🟢 محلي(?: مدمج)?: (.*?) نشط عبر (\S+)(?: \[(.*)\])?", lambda m: f"{m[1]} is running on this computer" + (f" ({m[3]})" if m[3] else "")), (r"⚡ المحرك الذاتي المدمج.*", "Calculations only: no AI model was found in the models folder"),
     (r"الجدول '(.*)' غير موجود أو غير مصرح (?:باستعراضه|بتصديره)\.", r"The table '\1' was not found."), (r"تعذر قراءة بيانات الجدول: (.*)", r"The table could not be read: \1"),

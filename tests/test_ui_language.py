@@ -103,9 +103,10 @@ def test_data_is_never_translated():
 def test_files_follow_the_language(shop, tmp_path, language):
     import openpyxl
     shop.save_ui_settings({"language": language})
-    assert shop.export_executive_brief_pdf()["success"] and shop.export_reorder_po_pdf(14)["success"]
+    # 60 days: the demo shop sells slowly, so in 14 days nothing needs ordering
+    assert shop.export_executive_brief_pdf()["success"] and shop.export_reorder_po_pdf(60)["success"]
     assert (tmp_path / "out.pdf").stat().st_size > 5000
-    result = shop.export_reorder_po_excel(14)
+    result = shop.export_reorder_po_excel(60)
     sheet = openpyxl.load_workbook(tmp_path / "out.xlsx").active
     arabic = language == "ar"
     assert all(bool(ARABIC.search(str(cell.value))) == arabic for cell in sheet[1])

@@ -246,7 +246,7 @@ class StoreAIEngine:
         self.extract_and_update_entities(user_prompt)
         resolved_prompt = self.resolve_context_prompt(user_prompt)
         currency, report = self.detect_currency_symbol(), None
-        advice = build_item_report(self.db, self.metrics, user_prompt, currency)
+        advice = build_item_report(self.db, self.metrics, user_prompt, currency) or (self.owner(user_prompt, currency) if getattr(self, "owner", None) else None)
         if advice is None and is_advice_question(user_prompt):
             advice = build_advice(self.db, self.metrics, currency)
         if advice:

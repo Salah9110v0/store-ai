@@ -192,6 +192,46 @@ def test_stock_file_does_not_pretend_to_have_sales(connect):
     assert [c["title"] for c in engine.overview("")] == ["المخزون الحالي", "عدد الأصناف", "قيمة المخزون بسعر البيع", "بنود وصلت حد النواقص"]
 
 
+def test_an_item_listed_twice_does_not_count_its_sales_twice(tmp_path, monkeypatch):
+    """A database of invoices whose product list has one name more than once (one song on three albums, one shirt
+    in two sizes): the items that stopped selling show their sales counted once. Chinook showed The Trooper five
+    times bigger than it sold, because every sale met each of the five rows of its name."""
+    import sqlite3
+    monkeypatch.setenv("STORE_AI_DATA_DIR", str(tmp_path / "app"))
+    path = tmp_path / "music.db"
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE Genre (GenreId INTEGER PRIMARY KEY, Name TEXT);
+        CREATE TABLE Track (TrackId INTEGER PRIMARY KEY, Name TEXT, GenreId INTEGER REFERENCES Genre(GenreId), UnitPrice NUMERIC);
+        CREATE TABLE Customer (CustomerId INTEGER PRIMARY KEY, FirstName TEXT, LastName TEXT, City TEXT);
+        CREATE TABLE Invoice (InvoiceId INTEGER PRIMARY KEY, CustomerId INTEGER REFERENCES Customer(CustomerId), InvoiceDate TEXT, Total NUMERIC);
+        CREATE TABLE InvoiceLine (InvoiceLineId INTEGER PRIMARY KEY, InvoiceId INTEGER REFERENCES Invoice(InvoiceId),
+                                  TrackId INTEGER REFERENCES Track(TrackId), UnitPrice NUMERIC, Quantity INTEGER);
+        INSERT INTO Genre VALUES (1, 'Rock'), (2, 'Jazz');
+        INSERT INTO Track VALUES (1, 'The Trooper', 1, 0.99), (2, 'The Trooper', 1, 0.99), (3, 'The Trooper', 2, 0.99),
+                                 (4, 'Blue Train', 2, 0.99), (5, 'Walkabout', 1, 1.99);
+        INSERT INTO Customer VALUES (1, 'Ana', 'Silva', 'Lisbon'), (2, 'Tom', 'Ray', 'Paris');""")
+    day, invoice, line = dt.date(2025, 1, 1), 0, 0
+    while day <= dt.date(2025, 12, 31):
+        invoice += 1
+        db.execute("INSERT INTO Invoice VALUES (?, ?, ?, 0)", (invoice, 1 + invoice % 2, f"{day} 00:00:00"))
+        for track in ([1, 4, 5] if day < dt.date(2025, 10, 1) else [4, 5]):  # The Trooper stops in October
+            line += 1
+            db.execute("INSERT INTO InvoiceLine VALUES (?, ?, ?, ?, 1)", (line, invoice, track, 1.99 if track == 5 else 0.99))
+        day += dt.timedelta(days=5)
+    db.commit()
+    sold = db.execute("SELECT SUM(UnitPrice * Quantity) FROM InvoiceLine WHERE TrackId = 1").fetchone()[0]
+    db.close()
+    (tmp_path / "config.json").write_text(json.dumps({"source_type": "sqlite", "file_path": str(path)}), encoding="utf-8")
+    dc = UniversalDataConnector(config_path=str(tmp_path / "config.json"))
+    try:
+        rows = MetricQueryEngine(dc).answer("شو الأصناف اللي ما انباعت آخر 30 يوم؟", None, "")["rows"]
+        assert [r["product_name"] for r in rows] == ["The Trooper"]
+        assert rows[0]["إجمالي_المبيعات"] == pytest.approx(sold, abs=0.01)
+    finally:
+        dc.close()
+
+
 def test_sales_without_an_item_list_still_know_prices_and_stopped_items(connect):
     stopped = SHOP[~((SHOP["اسم الصنف"] == "شاي ليبتون") & (SHOP["تاريخ الفاتورة"] > dt.date(2026, 4, 30)))]
     dc = connect(_excel(frame=stopped))

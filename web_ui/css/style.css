@@ -612,3 +612,18 @@ dialog::backdrop { background: var(--scrim); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* The summary of the day above the first question */
+.day-brief { width: min(760px, 100%); margin: 18px auto 0; text-align: start; background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--r-2); padding: 14px 18px 4px; }
+.day-brief-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.day-brief-head strong { font-size: 16px; }
+.day-brief-head span { color: var(--ink-2); font-size: 13px; }
+.day-brief .advisory-actions-list { margin-block-start: 6px; }
+.day-brief .advisory-action-item { padding: 9px 2px; }
+.day-brief .advisory-action-item:first-child { border-block-start: 0; }
+.is-empty .chat-scroll-area:has(.day-brief:not(.hidden)) { overflow-y: auto; flex: 1 1 auto; }
+
+/* What a data file needs, under the file picker */
+.file-help { margin-block-start: 8px; font-size: 13.5px; color: var(--ink-2); }
+.file-help summary { cursor: pointer; color: var(--pine); font-weight: 600; width: fit-content; }
+.file-help ul { margin: 8px 0 10px; padding-inline-start: 18px; display: grid; gap: 4px; }

@@ -451,8 +451,13 @@ class UniversalDataConnector:
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, f"{self._cache_name()}_{time.time_ns()}.db")
         conn = sqlite3.connect(path)
-        for t in tables:
+        for i, t in enumerate(tables):
             t.frame.to_sql(t.name, conn, if_exists="replace", index=False)
+            if t.kind in ("sales", "daily", "purchases") and t.row_count > 50_000:
+                # Sales of a day, a month or the last 30 days are read from this index instead of every row:
+                # on a few million rows each such question went from more than a second to a few milliseconds
+                for j, c in enumerate(c for c in t.columns if c.get("role") == "date" and c.get("name") in t.frame):
+                    conn.execute(f'CREATE INDEX IF NOT EXISTS "ix_{i}_{j}" ON "{t.name}" ("{c["name"]}")')
         conn.commit()
         conn.close()
         self._switch_to(path, [
@@ -1016,6 +1021,18 @@ class UniversalDataConnector:
         return sales["total"][key] / sales["days"]
 
     def _load_item_sales(self) -> Dict[str, Any]:
+        """Units sold per item and per (item, branch), kept until the data changes: the restock list, the purchase
+        order and the summary of the day all need it, and on millions of rows it takes seconds to add up"""
+        self.check_and_sync_live_changes()
+        key = (self.data_version, id(self.engine))
+        kept = getattr(self, "_item_sales", None)
+        if kept and kept[0] == key:
+            return kept[1]
+        found = self._read_item_sales()
+        self._item_sales = (key, found)
+        return found
+
+    def _read_item_sales(self) -> Dict[str, Any]:
         """Units sold per item and per (item, branch) over the recorded sales period; empty when it cannot be computed."""
         try:
             inspector = inspect(self.engine)

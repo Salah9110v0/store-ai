@@ -55,7 +55,7 @@ for _metric, _words in {
     "invoice": "فاتوره فواتير فواتيرنا طلبيه طلبيات معامله معاملات عمليه عمليات حركه حركات مره مرات",
     "unit": "قطعه قطع حبه حبات كميه كميات",
     "discount": "خصم خصومات خصوماتنا تخفيض تخفيضات",
-    "profit": "ربح ربحنا ارباح ارباحنا مربح مرابح مكسب كسبنا ربحيه نربح يربح تربح",
+    "profit": "ربح ربحنا ربحت ربحتو ربحتوا ربحان ارباح ارباحنا ارباحي مربح مرابح مكسب كسبنا كسبت ربحيه نربح يربح تربح",
     "stock": "مخزون مخزوننا ستوك رصيد متوفر متوفره موجود موجوده باقي بقي ضايل ضل ضلت مستودع مستودعات مخزن مخازن",
     "price": "سعر بسعر ثمن بكم اسعار",
     "average": "متوسط معدل وسطي",
@@ -89,6 +89,8 @@ PROMO_WORDS = re.compile(r"\b(?:(بدون|من غير|بلا|مش|خارج|مو|
 YES, NO = {"true", "yes", "y", "t", "1", "نعم", "اه"}, {"false", "no", "n", "f", "0", "لا"}
 UNSOLD_PATTERN = re.compile(r"\b(?:و?ما|لم|مش|ولا|(?:ال)?غير)\s+(?:انباع\w*|بعنا\w*|تنباع|بتنباع|بنباع|يباع|تباع|مبيوع\w*|مباع\w*)|\bراكد\w*|\bالراكد\w*")
 MAX_NAMES = 5000
+MOST_KEPT_NAMES = 200_000  # the names of a field are read once and matched in memory up to this many; past it each question asks the database
+_EITHER_LETTER = re.compile("[اأإآهةيىئوؤ]")  # letters people write in two ways: a word matches with any letter in their place
 RETURNS = re.compile(r"\b(?:ال|لل|بال)?(?:مرتجع(?:ه|ات)?|ترجيع|ارجاع|استرجاع)\b|\b(?:رجعت|رجعوا|انرجعت|ترجعت|returns?|returned|refunds?|refunded)\b")
 VISIT_QUESTION = re.compile(r"مشاهد|نقرات|سله|انشاف|تنشاف|ينشاف|تحويل|انضاف|\b(?:views?|viewed|carts?|clicks?|conversion)\b")
 VISIT_WORDS = re.compile(r"\b(?:(?:و|اللي )?(?:ال[يه]ها|الها|عليها|عندها|فيها) )?(?:ال|و)?(?:مشاهدات|مشاهده|زيارات|نقرات|انشافت|تنشاف|بتنشاف|شافوها|شافها|زاروها|انضافت|انضافوا|حطوها)\b"
@@ -618,6 +620,7 @@ class MetricQueryEngine:
             self._source, self._source_key, self._loaded_at = _Source(self.db), key, time.time()
             self._values, self._max_date, self._min_date = {}, None, None
             self._wide: Dict[str, Dict[str, Any]] = {}  # fields with more names than can be kept in memory
+            self._every_name: Dict[str, Optional[List[str]]] = {}  # all names of a wide field, read once
             if self._source.sales.get("date"):
                 d = self._source.sales["date"]
                 _, rows, err = self.db.execute_query(f"SELECT MAX({d}) AS mx, MIN({d}) AS mn FROM {self._source.sales['base']}")
@@ -676,6 +679,10 @@ class MetricQueryEngine:
             self._values[field] = []
             if not words:
                 continue
+            every = self._every_names(field, fact, expr, alias)
+            if every is not None:
+                self._values[field] = self._matching(every, words)
+                continue
             # the letters that people write in two ways match any letter: "فستان" and "فُستان", "مكيفة" and "مكيفه"
             has = " + ".join(f"(CASE WHEN {' OR '.join(f'{expr} LIKE {src.literal(chr(37) + re.sub(chr(91) + 'اأإآهةيىئوؤ' + chr(93), '_', form) + chr(37))}' for form in sorted(_variants(w)) if len(form) > 2) or '1=0'} THEN 1 ELSE 0 END)" for w in words)
             sql = f"SELECT v, hits FROM (SELECT DISTINCT {expr} AS v, {has} AS hits FROM {fact['base']}{self._joins(fact, {alias} - {''})} WHERE {expr} IS NOT NULL) x WHERE hits > 0 ORDER BY hits DESC"
@@ -687,6 +694,30 @@ class MetricQueryEngine:
                 rows = [r for r in rows if r["hits"] > least]
             self._values[field] = [(str(r["v"]), [_variants(t) for t in _tokens(str(r["v"]))]) for r in rows if str(r["v"]).strip()]
         self._values.pop("full names", None)
+
+    def _every_names(self, field: str, fact: Dict[str, Any], expr: str, alias: str) -> Optional[List[str]]:
+        """Every name of a field with too many to keep matched, read once: thousands of customers are written on millions
+        of sales rows, and looking through those rows for the words of each question took a second or two every time"""
+        if field not in self._every_name:
+            sql = f"SELECT DISTINCT {expr} AS v FROM {fact['base']}{self._joins(fact, {alias} - {''})} WHERE {expr} IS NOT NULL"
+            _, rows, err = self.db.execute_query(format_limit_query(sql, MOST_KEPT_NAMES + 1, self._source.dialect))
+            self._every_name[field] = None if err or len(rows) > MOST_KEPT_NAMES else [str(r["v"]) for r in rows if str(r["v"]).strip()]
+        return self._every_name[field]
+
+    @staticmethod
+    def _matching(every: List[str], words: List[str]) -> List[Tuple[str, List[Set[str]]]]:
+        """The names that hold the most words of the question, as the database would find them with LIKE"""
+        patterns = []
+        for w in words:
+            forms = [f for f in sorted(_variants(w)) if len(f) > 2]
+            if forms:
+                patterns.append(re.compile("|".join(_EITHER_LETTER.sub(".", re.escape(f)) for f in forms), re.I))
+        hits = [(name, sum(1 for p in patterns if p.search(name))) for name in every]
+        found = sorted((h for h in hits if h[1] > 0), key=lambda h: -h[1])[:MAX_NAMES]
+        if len(found) >= MAX_NAMES:  # too many: keep the best matches, and only when all of them are here
+            least = found[-1][1]
+            found = [h for h in found if h[1] > least]
+        return [(name, [_variants(t) for t in _tokens(name)]) for name, _ in found]
 
     def names(self, field: str) -> List[str]:
         """The different products, categories or branches of the store."""
@@ -1962,6 +1993,8 @@ class MetricQueryEngine:
             needed.add(alias)
         else:
             return None
+        if dim == "customer":  # a sale nobody wrote a customer for is not a customer: it would top every list of them
+            where += f"{' AND' if where else ' WHERE'} {group} IS NOT NULL"
         dim_alias = DIM_ALIASES.get(dim, DIM_LABELS[dim].replace(" ", "_"))
         names = f"{group} AS {src.q(dim_alias)}"
         head = [(dim_alias, DIM_LABELS[dim], "text")]
@@ -2224,9 +2257,16 @@ class MetricQueryEngine:
         group = name if fact["key"] == name else f"{fact['key']}, {name}"
         not_sold = f"{own} NOT IN (SELECT {sold} FROM {src.sales['base']}{sold_joins} WHERE {' AND '.join(sold_conds)})"
         if "stock" not in fact["measures"]:  # only sales are known: items sold before and not in this period
-            sql = (f"SELECT {name} AS {src.q('product_name')}, MAX({d}) AS {src.q('آخر_بيع')}, SUM({src.sales['net']}) AS {src.q('إجمالي_المبيعات')} "
-                   f"FROM {fact['base']} JOIN {src.sales['base']} ON {sold} = {own}{where}{' AND' if where else ' WHERE'} {not_sold}"
-                   f" GROUP BY {group} ORDER BY {src.q('إجمالي_المبيعات')} DESC")
+            # The sales of each item are added up on their own, and the item list is made one row per item, before
+            # the two meet: two rows of the list with the same name would otherwise count every sale twice
+            sales_of = (f"SELECT {sold} AS item_key, MAX({d}) AS last_sale, SUM({src.sales['net']}) AS total_sales "
+                        f"FROM {src.sales['base']}{self._joins(src.sales, {'si'} if 'si' in src.sales['joins'] else set())} "
+                        f"WHERE {sold} IS NOT NULL GROUP BY {sold}")
+            items = (f"SELECT {own} AS item_key, MAX({name}) AS item_name FROM {fact['base']}{self._joins(fact, needed)}{where}"
+                     f"{' AND' if where else ' WHERE'} {own} IS NOT NULL GROUP BY {own}")
+            gone = not_sold.replace(f"{own} NOT IN", "sa.item_key NOT IN", 1)
+            sql = (f"SELECT it.item_name AS {src.q('product_name')}, sa.last_sale AS {src.q('آخر_بيع')}, sa.total_sales AS {src.q('إجمالي_المبيعات')} "
+                   f"FROM ({sales_of}) sa JOIN ({items}) it ON it.item_key = sa.item_key WHERE {gone} ORDER BY sa.total_sales DESC")
             return {"sql": sql, "item_level": False, "columns": [
                 ("product_name", "الصنف", "text"), ("آخر_بيع", "آخر بيع", "text"), ("إجمالي_المبيعات", "مبيعاته قبل ما يوقف", "money")]}
         stock, alias = fact["measures"]["stock"]
