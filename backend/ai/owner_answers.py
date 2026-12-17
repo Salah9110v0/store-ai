@@ -220,16 +220,22 @@ class OwnerAnswers:
         dead = sorted((a for a in audit.get("alerts", []) if a.get("type") == "dead_stock"), key=lambda a: -float(a.get("impact_value") or 0))
         return dead, float((audit.get("summary") or {}).get("frozen_capital") or 0), audit
 
+    @staticmethod
+    def _how_many(dead: List[Dict[str, Any]], audit: Dict[str, Any]) -> int:
+        """All the slow items: the audit lists only its 20 most important alerts"""
+        return max(len(dead), int((audit.get("summary") or {}).get("dead_stock_count") or 0))
+
     def leaks(self, currency: str, L) -> Optional[Advice]:
         dead, frozen, audit = self._dead_stock()
+        count = self._how_many(dead, audit)
         locked = self._locked()
         actions = []
         if dead:
             top = "، ".join(f"{a['title']}" for a in dead[:3])
             money = "" if locked else L(f"، فيها {self._money(frozen, currency)} من رأس مالك", f", holding {self._money(frozen, currency)} of your money")
             actions.append({"type": "warning", "title": L("📦 بضاعة واقفة", "📦 Stock that does not move"),
-                            "text": L(f"{_items(len(dead))} عليها مخزون وما انباعت آخر 30 يوم{money}. أكبرها: {top}.",
-                                      f"{len(dead)} items have stock and no sale in 30 days{money}. The largest: {top}.")})
+                            "text": L(f"{_items(count)} عليها مخزون وما انباعت آخر 30 يوم{money}. أكبرها: {top}.",
+                                      f"{count} items have stock and no sale in 30 days{money}. The largest: {top}.")})
         losing = [a for a in audit.get("alerts", []) if a.get("type") == "pricing_loss"]
         if losing and not locked:
             actions.append({"type": "warning", "title": L("🏷️ بتبيع بخسارة", "🏷️ Sold at a loss"),
@@ -349,10 +355,11 @@ class OwnerAnswers:
         except Exception:
             pass
         try:
-            dead, frozen, _ = self._dead_stock()
+            dead, frozen, audit = self._dead_stock()
             if dead:
+                count = self._how_many(dead, audit)
                 money = "" if self._locked() else L(f" فيها {self._money(frozen, currency)}", f" holding {self._money(frozen, currency)}")
-                todo.append(L(f"صرّف {_items(len(dead))} واقفة{money} (اسأل «قديش أعمل خصم على الراكد؟»)", f"clear {len(dead)} slow items{money} (ask \"how much discount on slow stock?\")"))
+                todo.append(L(f"صرّف {_items(count)} واقفة{money} (اسأل «قديش أعمل خصم على الراكد؟»)", f"clear {count} slow items{money} (ask \"how much discount on slow stock?\")"))
         except Exception:
             pass
         if todo:

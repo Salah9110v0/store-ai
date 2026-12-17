@@ -165,3 +165,21 @@ def test_many_customer_names_are_matched_in_memory_as_the_database_would(store, 
         assert in_memory == by_database and in_memory["مبيعات سارة الخطيب"]
     finally:
         dc.close()
+
+
+def test_the_summary_counts_every_slow_item_not_only_the_listed_ones(store, tmp_path, monkeypatch):
+    """The audit lists its 20 most important alerts; the summary of the day said "clear 20 items" when there were more"""
+    from backend.ai.owner_answers import OwnerAnswers, _items
+    from backend.commercial.analytics import CommercialAnalytics
+    dc = _connect(store, tmp_path, monkeypatch)
+    try:
+        audit = CommercialAnalytics()
+        count = audit.run_smart_audit(dc)["summary"]["dead_stock_count"]
+        assert count > 20  # more than the audit lists
+        bridge = type("Bridge", (), {"dc": dc, "ai": None, "commercial": audit, "privacy": None})()
+        dead, _, found = OwnerAnswers(bridge)._dead_stock()
+        assert len(dead) <= 20 and OwnerAnswers._how_many(dead, found) == count
+        leaks = OwnerAnswers(bridge).leaks("", lambda ar, en: ar)
+        assert any(_items(count) in a["text"] for a in leaks["actions"])
+    finally:
+        dc.close()
